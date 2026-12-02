@@ -152,16 +152,18 @@ test('normal host routes bind quota to PAT-only seat and billing to the locally 
   const chat = async model => { for await (const _ of adapter.stream({ model, sessionId: 's', tools: [{ name: 'dummy', parameters: {} }], messages: [{ role: 'user', content: [{ type: 'text', text: 'Hello' }] }] })) {} }
   // The older request reaches its model selection after the newer one completed.
   const originalCatalog = adapter.catalog.bind(adapter)
-  const catalogEntered = Promise.withResolvers(), releaseCatalog = Promise.withResolvers()
-  adapter.catalog = async (...args) => { adapter.catalog = originalCatalog; catalogEntered.resolve(); await releaseCatalog.promise; return originalCatalog(...args) }
-  const older = chat('Kimi-K3'); await catalogEntered.promise
+  let signalCatalogEntry, resumeCatalog
+  const catalogEntered = new Promise(resolve => { signalCatalogEntry = resolve })
+  const releaseCatalog = new Promise(resolve => { resumeCatalog = resolve })
+  adapter.catalog = async (...args) => { adapter.catalog = originalCatalog; signalCatalogEntry(); await releaseCatalog; return originalCatalog(...args) }
+  const older = chat('Kimi-K3'); await catalogEntered
   const newer = chat('GLM-5.3')
   await started
   assert.deepEqual(await bill('s'), { ok: true, value: unavailable }); assert.ok(!calls.includes(details))
   finish(); await newer
   conversation = adapter.sessionInfo('s')?.conversation
   assert.ok(conversation)
-  waitForChat = undefined; releaseCatalog.resolve(); await older
+  waitForChat = undefined; resumeCatalog(); await older
   assert.notEqual(adapter.sessionInfo('s')?.conversation, conversation)
   const usage = (await request(internals.SESSION_ROUTE, '?session=s&view=usage')).value.request
   const marked = (id, version) => request(internals.SESSION_ROUTE, `?session=s&view=billing&requestId=${id}&credentialVersion=${version}`)

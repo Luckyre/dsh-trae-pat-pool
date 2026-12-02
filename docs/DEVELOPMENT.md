@@ -22,7 +22,7 @@ pnpm test           # 单测；无 python3 的环境中 ZIP 校验用例会跳�
 python3 tools/release-audit.py --staged
 python3 tools/release-audit.py --history
 npm pack --ignore-scripts
-python3 tools/release-audit.py --tarball dsh-trae-pat-pool-0.16.0.tgz
+python3 tools/release-audit.py --tarball dsh-trae-pat-pool-0.16.1.tgz
 ```
 
 仓库截图发布前由维护者复核可见文字。真实账号测试使用本机 DSH 凭据库，测试用例使用虚构账号和离线响应。
