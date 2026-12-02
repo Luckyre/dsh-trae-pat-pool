@@ -86,6 +86,12 @@ window.__ModuleLoader__.load({
       format: value => (value === false ? 'inline' : 'subagent'),
       parse: text => ({ kind: 'set', value: text !== 'inline' }),
     }
+    const ENTERPRISE_SWITCHES = ['enterpriseQuotaEnabled', 'enterpriseSessionBilling']
+    const ENTERPRISE_IDS = ['enterpriseTenantId', 'enterpriseAppId']
+    const ENTERPRISE_SPECS = [
+      ...ENTERPRISE_SWITCHES.map(field => ({ field, format: enabled => enabled === true ? 'on' : 'off', parse: text => ({ kind: 'set', value: text === 'on' }) })),
+      ...ENTERPRISE_IDS.map(field => ({ field, format: value => value || '', parse: text => ({ kind: 'set', value: text.trim() }) })),
+    ]
     /** Host route serving the remaining quota (see QUOTA_ROUTE in src/index.ts). */
     const QUOTA_ROUTE = '/api/dsh-trae-pat-pool/quota'
     /** How often a visible chip re-reads the quota. */
@@ -189,8 +195,8 @@ window.__ModuleLoader__.load({
       quotaUnlimited: '不限量',
       quotaEnds: '{date} 到期',
       quotaNone: '当前账号没有额度包。',
-      quotaEnterprise: '你是企业版账号，填一下控制台账号就能看到额度。',
-      quotaEnterpriseHint: '企业版的额度记在公司账户下（租户 {tenant}），Trae 给 IDE 的那个接口查不到，只有企业控制台知道。在下面填一次登录控制台用的邮箱和密码就好。',
+      quotaEnterprise: 'IDE 未提供这个企业成员的个人额度。',
+      quotaEnterpriseHint: '配置这个成员的企业控制台登录信息可查询其个人额度（租户 {tenant}）。',
       console: '企业控制台账号',
       consoleHint: '就是你登录 console.enterprise.trae.cn 用的那个账号。密码只存在 dsh 的凭据库里，不会写进配置文件。用 SSO 登录的公司暂时用不了这个。',
       consoleEmail: '邮箱',
@@ -365,8 +371,8 @@ window.__ModuleLoader__.load({
       quotaUnlimited: 'Unlimited',
       quotaEnds: 'ends {date}',
       quotaNone: 'This account has no quota packs.',
-      quotaEnterprise: 'This is an enterprise account — add the console login below to see your quota.',
-      quotaEnterpriseHint: 'Your quota is metered on the company account (tenant {tenant}), which the IDE-facing API cannot see; only the enterprise console knows it. Just add the e-mail and password you sign in to the console with.',
+      quotaEnterprise: 'The IDE did not report this enterprise member’s allowance.',
+      quotaEnterpriseHint: 'Configure this member’s enterprise console login to check their personal allowance (tenant {tenant}).',
       console: 'Enterprise console account',
       consoleHint: 'The account you sign in to console.enterprise.trae.cn with. The password is kept in dsh\'s credential store, never in a config file. SSO-only companies cannot use this yet.',
       consoleEmail: 'E-mail',
@@ -500,6 +506,13 @@ window.__ModuleLoader__.load({
       savedMask: '••••••••••••', replaceToken: '更换令牌', readOnlyCredential: '凭据来源为环境变量或只读部署，无法在这里写入。',
       unsavedNotice: '有未保存更改；收起或离开不会自动保存。草稿只保留在本次页面生命周期内。',
       rosterRejected: '账号列表修改未保存，请重试。', quotaSource: '额度来源', quotaSourceUnknown: '额度来源尚未确认', quotaUnknownShort: '额度未知', quotaConsoleSource: '企业控制台', quotaPatSource: 'PAT 账号',
+      enterpriseOptions: '企业 OpenAPI（可选）', enterpriseQuotaEnabled: '查询企业成员限额', enterpriseSessionBilling: '允许手动查询会话扣费来源', enterpriseTenantId: '租户 ID', enterpriseAppId: '应用 ID', enterpriseSecretHint: '请在 DSH 凭据中设置应用密钥，引用名为 {ref}。',
+      billingTitle: '扣费来源 · 会话汇总', billingRead: '查询扣费来源', billingHint: '按本会话的上游统计汇总。', billingUnmatched: '尚未匹配到会话统计', billingUnavailable: '会话统计暂不可用', billingSources: '扣费来源', billingCalls: '模型调用数', basicSource: '基础额度', paygoSource: '按量 / 加油包', mixedSource: '混合扣费', builtinSource: '企业内置',
+      seatPack: '席位额度', paygoPack: '超额（按量）', memberAllowance: '成员个人额度', ideAllowance: 'IDE 账号额度', ideEnterprise: 'IDE 接口（企业成员）',
+      limitOnly: '上限 {n}', limitUnknown: '上限未知', usageUnknown: '用量未知', valueUnknown: '未知',
+      enterpriseConfig: '企业 OpenAPI · 成员配置', poolOn: '企业共享池已启用', poolOff: '企业共享池未启用', poolUnknown: '企业共享池状态未知',
+      memberBasic: '成员基础限额', memberExcess: '成员超额限额', memberNoCap: '无个人限额', memberUnmatched: '未匹配成员', memberUnavailable: '企业额度配置暂不可用',
+      perModel: '按模型设置', tenantRemainingUnknown: '租户共享余额未知',
       latestRequest: '最近请求使用', sessionContext: '会话 {session}', sessionUsage: '本会话', noAccountUsage: '尚未使用账号', selectingAccount: '正在选择账号', accountRunning: '{name} · 使用中', accountLast: '上次使用：{name}',
       phaseCompleted: '已完成', phaseFailed: '失败', phaseCancelled: '已取消', phaseRunning: '运行中', phaseSelecting: '选号中',
       requestStarted: '开始于 {time}', switchedAccount: '{from} → 已切换 {to}', removedAccount: '已移除', consoleSaved: '控制台凭据已保存',
@@ -520,6 +533,13 @@ window.__ModuleLoader__.load({
       savedMask: '••••••••••••', replaceToken: 'Replace token', readOnlyCredential: 'This credential comes from the environment or a read-only deployment and cannot be edited here.',
       unsavedNotice: 'Unsaved changes. Collapsing or leaving will not save them. Drafts remain only for this page lifetime.',
       rosterRejected: 'Account list change was not saved. Retry.', quotaSource: 'Quota source', quotaSourceUnknown: 'Quota source not confirmed', quotaUnknownShort: 'Quota unknown', quotaConsoleSource: 'Enterprise console', quotaPatSource: 'PAT account',
+      enterpriseOptions: 'Enterprise OpenAPI (optional)', enterpriseQuotaEnabled: 'Look up enterprise member limits', enterpriseSessionBilling: 'Allow manual session billing lookups', enterpriseTenantId: 'Tenant ID', enterpriseAppId: 'App ID', enterpriseSecretHint: 'Set the app secret in DSH credentials using the reference {ref}.',
+      billingTitle: 'Billing sources · session totals', billingRead: 'Check billing sources', billingHint: 'Totals from upstream statistics for this session.', billingUnmatched: 'No matching session statistics yet', billingUnavailable: 'Session statistics unavailable', billingSources: 'Billing sources', billingCalls: 'Model calls', basicSource: 'Basic allowance', paygoSource: 'Pay-as-you-go / add-on pack', mixedSource: 'Mixed billing', builtinSource: 'Enterprise built-in',
+      seatPack: 'Seat allowance', paygoPack: 'Overage (pay-as-you-go)', memberAllowance: 'Member allowance', ideAllowance: 'IDE account allowance', ideEnterprise: 'IDE API (enterprise member)',
+      limitOnly: 'Limit {n}', limitUnknown: 'Limit unknown', usageUnknown: 'Usage unknown', valueUnknown: 'Unknown',
+      enterpriseConfig: 'Enterprise OpenAPI · member settings', poolOn: 'Enterprise pooling enabled', poolOff: 'Enterprise pooling disabled', poolUnknown: 'Enterprise pooling status unknown',
+      memberBasic: 'Member basic limit', memberExcess: 'Member excess limit', memberNoCap: 'No personal cap', memberUnmatched: 'Member not matched', memberUnavailable: 'Enterprise quota settings unavailable',
+      perModel: 'per model', tenantRemainingUnknown: 'Shared tenant balance unknown',
       latestRequest: 'Latest request used', sessionContext: 'Session {session}', sessionUsage: 'This session', noAccountUsage: 'No account used yet', selectingAccount: 'Selecting account', accountRunning: '{name} · in use', accountLast: 'Last used: {name}',
       phaseCompleted: 'Completed', phaseFailed: 'Failed', phaseCancelled: 'Cancelled', phaseRunning: 'Running', phaseSelecting: 'Selecting',
       requestStarted: 'Started {time}', switchedAccount: '{from} → switched to {to}', removedAccount: 'Removed', consoleSaved: 'Console credentials saved',
@@ -887,7 +907,7 @@ window.__ModuleLoader__.load({
 
     /** Remaining share of the limit in percent, or null when there is no finite limit. */
     function remainingPercent(value) {
-      if (!value || value.limit === null || value.remaining === null || !(value.limit > 0)) return null
+      if (!value || value.usageKnown === false || value.limitKnown === false || !Number.isFinite(value.remaining) || !Number.isFinite(value.limit) || value.limit <= 0) return null
       return Math.max(0, Math.min(100, (value.remaining / value.limit) * 100))
     }
 
@@ -912,19 +932,64 @@ window.__ModuleLoader__.load({
       return t('quotaRemaining')
         .replace('{remaining}', formatAmount(value.remaining, value.dollars))
         .replace('{limit}', formatAmount(value.limit, value.dollars))
-        .replace('{percent}', formatPercent(remainingPercent(value) ?? 0))
+        .replace('{percent}', formatPercent(remainingPercent(value)))
     }
 
-    /**
-     * What is left of one allowance, however that allowance is shaped: a
-     * finite limit reads as the usual remaining line, an unlimited pack says
-     * so, and a pack with no limit of this kind (limit 0) can only report
-     * what it has spent.
-     */
-    function packDetail(t, pack, dollars) {
+    function packLabel(t, name, source) {
+      if (source === 'enterprise-console' && name === '席位额度') return t('seatPack')
+      if (source === 'enterprise-console' && name === '超额（按量）') return t('paygoPack')
+      return name
+    }
+
+    function usageKnown(pack) {
+      return pack.usageKnown !== false && Number.isFinite(pack.used)
+    }
+
+    function limitText(t, pack, dollars) {
+      if (pack.limitKnown === false) return t('limitUnknown')
       if (pack.limit === null) return t('quotaUnlimited')
-      if (remainingPercent(pack) === null) return t('quotaUsed').replace('{used}', formatAmount(pack.used, dollars))
-      return remainingLine(t, { ...pack, dollars })
+      return Number.isFinite(pack.limit) ? t('limitOnly').replace('{n}', formatAmount(pack.limit, dollars)) : t('limitUnknown')
+    }
+
+    function packDetail(t, pack, dollars) {
+      if (remainingPercent(pack) !== null) return remainingLine(t, { ...pack, dollars })
+      const limit = limitText(t, pack, dollars)
+      if (!usageKnown(pack)) return `${limit} · ${t('usageUnknown')}`
+      if (pack.limitKnown !== false && pack.limit === null) return limit
+      const used = t('quotaUsed').replace('{used}', formatAmount(pack.used, dollars))
+      return pack.limit === 0 ? used : `${limit} · ${used}`
+    }
+
+    function allowanceText(t, value) {
+      if (!value || value.raw !== undefined || !Array.isArray(value.packs)) return t('quotaUnknownShort')
+      if (value.packs.length) return packDetail(t, value, value.dollars)
+      const explicitEmpty = value.limitKnown === true && value.limit === 0
+        && (value.seat !== 'enterprise' || value.quotaSource === 'enterprise-console')
+      return t(explicitEmpty ? 'quotaNone' : 'quotaUnknownShort')
+    }
+
+    function quotaSourceText(t, value) {
+      if (value?.quotaSource === 'enterprise-console') return [t('quotaConsoleSource'), t('memberAllowance'), value.consoleEmail].filter(Boolean).join(' · ')
+      if (value?.quotaSource === 'ide') return [t(value.seat === 'enterprise' ? 'ideEnterprise' : 'ideAllowance'), value.patEmail].filter(Boolean).join(' · ')
+      return t('quotaSourceUnknown')
+    }
+
+    function enterpriseQuotaLines(t, value) {
+      const config = value?.enterpriseQuota
+      if (!config && value?.seat !== 'enterprise') return []
+      const lines = [t(config?.poolingEnabled === true ? 'poolOn' : config?.poolingEnabled === false ? 'poolOff' : 'poolUnknown')]
+      if (config?.status === 'matched') {
+        const amount = n => {
+          if (!Number.isFinite(n) || n < 0) return t('valueUnknown')
+          if (n === 0) return t('memberNoCap')
+          if (config.quotaType === 'price') return `¥${formatAmount(n, false)}`
+          return config.quotaType === 'token' ? `${formatAmount(n, false)} tokens` : t('valueUnknown')
+        }
+        lines.push(`${t('memberBasic')} · ${amount(config.basicLimit)}`)
+        lines.push(`${t('memberExcess')} · ${config.granularity === 'per_model' ? t('perModel') : config.granularity === 'all' ? amount(config.excessLimit) : t('valueUnknown')}`)
+      } else if (config) lines.push(t(config.status === 'unmatched' ? 'memberUnmatched' : 'memberUnavailable'))
+      if (config?.poolingEnabled === true) lines.push(t('tenantRemainingUnknown'))
+      return config ? [t('enterpriseConfig'), ...lines] : lines
     }
 
     /** Settings form + credential + connection status for one card. */
@@ -942,7 +1007,7 @@ window.__ModuleLoader__.load({
         this.statusGeneration = 0
         this.form = new P.SettingsFormModel(
           scope,
-          [SUGGEST_SPEC, SUBAGENT_SPEC],
+          [SUGGEST_SPEC, SUBAGENT_SPEC, ...ENTERPRISE_SPECS],
           [
             { field: TOKEN_FIELD, write: text => this.writeToken(text) },
             { field: EMAIL_FIELD, write: text => this.writeSecret('consoleEmailCredential', this.consoleEmailRef(), text) },
@@ -968,6 +1033,8 @@ window.__ModuleLoader__.load({
           consoleWritable: this.consoleCredential.writable,
           suggest: this.form.field(SUGGEST_FIELD),
           delegate: this.form.field(SUBAGENT_FIELD),
+          enterprise: Object.fromEntries(ENTERPRISE_SPECS.map(({ field }) => [field, this.form.field(field)])),
+          enterpriseSecretRef: this.scope.getSnapshot().value?.enterpriseAppSecretEnv || 'TRAE_ENTERPRISE_APP_SECRET',
           credentialError: this.credentialError,
           status: this.status,
         }
@@ -1170,24 +1237,24 @@ window.__ModuleLoader__.load({
     function QuotaMeter(props) {
       const { t, pack, dollars } = props
       const muted = { color: 'var(--dsw-alias-label-secondary)', fontSize: 'var(--dsw-font-xs-13, 13px)' }
-      const unlimited = pack.limit === null
-      const spent = unlimited || !(pack.limit > 0) ? 0 : Math.max(0, Math.min(100, (pack.used / pack.limit) * 100))
-      const tone = meterTone(spent)
+      const measurable = pack.limitKnown !== false && Number.isFinite(pack.limit) && pack.limit > 0 && usageKnown(pack)
+      const spent = measurable ? Math.max(0, Math.min(100, (pack.used / pack.limit) * 100)) : null
+      const tone = spent === null ? 'ok' : meterTone(spent)
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
         h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8, fontSize: 'var(--dsw-font-xs-13, 13px)' } },
-          h('span', { style: { color: 'var(--dsw-alias-label-primary)', flex: 1, minWidth: 0 } }, pack.name),
+          h('span', { style: { color: 'var(--dsw-alias-label-primary)', flex: 1, minWidth: 0 } }, packLabel(t, pack.name, props.source)),
           h('span', {
             style: {
               ...muted, fontVariantNumeric: 'tabular-nums',
               // The figure picks up the bar's colour once it starts to matter.
-              ...tone === 'ok' || unlimited ? {} : { color: TONE_COLOR[tone] },
+              ...tone === 'ok' ? {} : { color: TONE_COLOR[tone] },
             },
-          }, unlimited ? t('quotaUnlimited')
+          }, !measurable ? packDetail(t, pack, dollars)
             : t('quotaPackUsed')
               .replace('{used}', formatAmount(pack.used, dollars))
               .replace('{limit}', formatAmount(pack.limit, dollars))),
         ),
-        unlimited ? null : h('div', {
+        !measurable ? null : h('div', {
           style: {
             height: 6, borderRadius: 999, overflow: 'hidden',
             background: 'var(--dsw-alias-bg-layer-2)',
@@ -1226,7 +1293,7 @@ window.__ModuleLoader__.load({
         state = 'ongoing'; line = t('quotaLoading')
       } else if (value.raw !== undefined) {
         state = 'warning'; line = t('quotaUnknown'); extra = [pre(value.raw)]
-      } else if (value.packs.length === 0 && value.seat === 'enterprise') {
+      } else if (value.packs.length === 0 && value.seat === 'enterprise' && value.quotaSource === 'ide') {
         // A ToB seat's quota sits on the enterprise tenant, which this personal
         // entitlement API never carries: saying "no quota packs" would be wrong.
         state = 'warning'; line = t('quotaEnterprise')
@@ -1234,11 +1301,10 @@ window.__ModuleLoader__.load({
       } else if (value.packs.length === 0) {
         // Name the endpoint: an account that really has nothing reads the same
         // as one whose quota lives somewhere this plugin does not ask.
-        state = 'warning'; line = t('quotaNone')
-        if (value.source) extra = [note(t('quotaNoneHint').replace('{source}', value.source))]
+        state = 'warning'; line = allowanceText(t, value)
       } else {
-        state = percent !== null && percent < 10 ? 'warning' : 'done'
-        line = value.limit === null ? t('quotaUnlimited') : remainingLine(t, value)
+        state = !usageKnown(value) || value.limitKnown === false || (percent !== null && percent < 10) ? 'warning' : 'done'
+        line = packDetail(t, value, value.dollars)
         if (value.endsAt !== undefined) {
           extra.push(h('div', { key: 'ends', style: muted }, t('quotaEnds').replace('{date}', formatDate(value.endsAt))))
         }
@@ -1248,7 +1314,7 @@ window.__ModuleLoader__.load({
         extra.push(h('div', {
           key: 'meters',
           style: { display: 'flex', flexDirection: 'column', gap: 10, marginTop: 2 },
-        }, value.packs.map(pack => h(QuotaMeter, { key: pack.name, t, pack, dollars: value.dollars }))))
+        }, value.packs.map(pack => h(QuotaMeter, { key: pack.name, t, pack, dollars: value.dollars, source: value.quotaSource }))))
         // Only the enterprise console reports per-model figures; fold them away.
         if (value.models && value.models.length > 0) {
           extra.push(h('details', { key: 'models', style: { ...muted, marginTop: 2 } },
@@ -1259,8 +1325,8 @@ window.__ModuleLoader__.load({
                 style: { display: 'flex', alignItems: 'baseline', gap: 8 },
               },
               h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, model.name),
-              h('span', { style: { fontVariantNumeric: 'tabular-nums' } }, `${formatTokens(model.tokens)} tokens`),
-              h('span', { style: { fontVariantNumeric: 'tabular-nums', minWidth: 64, textAlign: 'right' } }, formatAmount(model.cost, value.dollars)),
+              h('span', { style: { fontVariantNumeric: 'tabular-nums' } }, Number.isFinite(model.tokens) ? `${formatTokens(model.tokens)} tokens` : `${t('valueUnknown')} tokens`),
+              h('span', { style: { fontVariantNumeric: 'tabular-nums', minWidth: 64, textAlign: 'right' } }, Number.isFinite(model.cost) ? formatAmount(model.cost, value.dollars) : t('valueUnknown')),
               )),
             ),
           ))
@@ -1279,7 +1345,9 @@ window.__ModuleLoader__.load({
             style: { color: 'var(--dsw-alias-label-primary)', fontVariantNumeric: 'tabular-nums' },
           }, line),
         ),
+        value && quota.phase !== 'error' ? note(`${t('quotaSource')} · ${quotaSourceText(t, value)}`) : null,
         ...extra,
+        ...(quota.phase === 'error' ? [] : enterpriseQuotaLines(t, value)).map(text => h('div', { key: text, style: muted }, text)),
       )
     }
 
@@ -1355,13 +1423,17 @@ window.__ModuleLoader__.load({
       const changed = switches[switches.length - 1]
       const nameFor = id => id === request?.seatId ? account : t('seatNumber').replace('{n}', '—')
       const notice = changed ? `${t('switchedAccount').replace('{from}', nameFor(changed.from)).replace('{to}', nameFor(changed.to))} · ${reasonLabel(t, changed.reasonCode)}` : ''
+      const quotaMatches = quota.phase === 'ready' && request?.credentialVersion && quota.value?.credentialVersion === request.credentialVersion && (!row?.credentialVersion || row.credentialVersion === request.credentialVersion)
+      const currentQuota = quotaMatches ? quota.value : null
+      const quotaScope = currentQuota?.quotaSource === 'enterprise-console' ? t('memberAllowance') : ''
       const tooltip = [t('sessionContext').replace('{session}', props.sessionId), request?.model, notice, state.phase === 'error' ? t('statusUnavailable') : null].filter(Boolean).join('\n')
       return h('span', { className: 'trae-usage', title: tooltip },
         h('span', { role: 'status', 'aria-live': 'polite', className: 'trae-account-label' }, label),
         notice ? h('span', { className: 'trae-pool-muted', title: notice }, notice) : null,
-        quota.phase === 'ready' && request?.credentialVersion && quota.value?.credentialVersion === request.credentialVersion && (!row?.credentialVersion || row.credentialVersion === request.credentialVersion) && remainingPercent(quota.value) !== null
+        quotaScope ? h('span', { className: 'trae-pool-muted' }, quotaScope) : null,
+        remainingPercent(currentQuota) !== null
           ? h(hLegacyQuotaChip, { ...props, useTraeUsage: undefined, managed: true })
-          : h('button', { type: 'button', className: 'trae-pool-muted', title: t('quotaChipHint'), disabled: !request?.seatId || quota.phase === 'loading', onClick: () => props.refresh(true), style: { border: 'none', background: 'transparent', color: 'var(--dsw-alias-label-secondary)', cursor: 'pointer', padding: '2px 6px' } }, `${t('quotaUnknownShort')} · ${t('quotaRefresh')}`),
+          : h('button', { type: 'button', className: 'trae-pool-muted', title: t('quotaChipHint'), disabled: !request?.seatId || quota.phase === 'loading', onClick: () => props.refresh(true), style: { border: 'none', background: 'transparent', color: 'var(--dsw-alias-label-secondary)', cursor: 'pointer', padding: '2px 6px' } }, `${allowanceText(t, currentQuota)} · ${t('quotaRefresh')}`),
       )
     }
     function hLegacyQuotaChip(props) {
@@ -1384,11 +1456,13 @@ window.__ModuleLoader__.load({
       const details = value.packs.length > 1
         ? [
             ...value.packs.map(pack => t('quotaChipPack')
-              .replace('{name}', pack.name)
+              .replace('{name}', packLabel(t, pack.name, value.quotaSource))
               .replace('{detail}', packDetail(t, pack, value.dollars))),
             t('quotaChipTotal').replace('{detail}', remainingLine(t, value)),
           ]
         : [remainingLine(t, value), t('quotaUsed').replace('{used}', formatAmount(value.used, value.dollars))]
+      if (value.quotaSource) details.unshift(quotaSourceText(t, value))
+      details.push(...enterpriseQuotaLines(t, value))
       if (value.endsAt !== undefined) details.push(t('quotaEnds').replace('{date}', formatDate(value.endsAt)))
       details.push(t('quotaChipHint'))
       // The bar splits in pack order. A pack carrying no quota of this kind
@@ -1827,9 +1901,46 @@ window.__ModuleLoader__.load({
      * another provider, the other session reads a line saying the last two
      * rows are not about it.
      */
+    function SessionBilling({ t, sessionId, requestId, credentialVersion }) {
+      const [result, setResult] = React.useState(null)
+      const pending = React.useRef(null)
+      React.useEffect(() => () => pending.current?.abort(), [sessionId])
+      const read = async () => {
+        if (!requestId || !credentialVersion) return
+        pending.current?.abort()
+        const abort = new AbortController()
+        pending.current = abort
+        setResult({ status: 'loading' })
+        try {
+          const params = new URLSearchParams({ session: sessionId, view: 'billing', requestId, credentialVersion })
+          const response = await fetch(`${SESSION_ROUTE.slice(1)}?${params}`, { headers: { accept: 'application/json' }, signal: abort.signal })
+          const body = response.ok ? await response.json() : null
+          if (!abort.signal.aborted) setResult(body?.ok && body.value ? body.value : { status: 'unavailable' })
+        } catch {
+          if (!abort.signal.aborted) setResult({ status: 'unavailable' })
+        }
+      }
+      const sources = { basic: 'basicSource', pay_go: 'paygoSource', mixed: 'mixedSource', enterprise_builtin: 'builtinSource' }
+      const labels = (Array.isArray(result?.sources) ? result.sources : []).filter(source => Object.hasOwn(sources, source)).map(source => t(sources[source]))
+      const matched = result?.status === 'matched'
+      let text = t(requestId && credentialVersion ? 'billingHint' : 'billingUnmatched')
+      if (matched) text = `${t('billingSources')} · ${labels.join(' / ') || t('valueUnknown')}`
+      else if (result) text = t(result.status === 'loading' ? 'statusLoading' : result.status === 'unmatched' ? 'billingUnmatched' : 'billingUnavailable')
+      return h('section', { className: 'trae-card', 'aria-label': t('billingTitle') },
+        h('header', { className: 'trae-card-head' }, h('h3', { className: 'trae-card-title' }, t('billingTitle')),
+          h('button', { type: 'button', className: 'trae-id-copy', disabled: !requestId || !credentialVersion || result?.status === 'loading', onClick: read }, t('billingRead'))),
+        h('div', { className: 'trae-id-row', role: 'status' }, text,
+          matched && Number.isInteger(result.modelCalls) && result.modelCalls >= 0 ? ` · ${t('billingCalls')} ${result.modelCalls}` : null),
+      )
+    }
+
     function SessionTab(props) {
       const { t, sessionId } = props
       const selection = props.useTraeModel(snapshot => snapshot?.current ?? null)
+      const billingEnabled = props.useTraeBillingSettings?.(snapshot => snapshot?.value?.enterpriseSessionBilling === true)
+      const request = props.useTraeUsage?.(state => state.phase === 'ready' && state.request?.session === sessionId ? state.request : null)
+      const showBilling = billingEnabled && sessionId && selection?.provider === PROVIDER
+      React.useEffect(() => showBilling ? props.watchUsage?.() : undefined, [showBilling, sessionId])
       const [info, refresh] = useSessionIds(props, sessionId, selection)
       const upstream = info?.conversation ?? ''
       // The whole line Trae's own client copies for support, built host-side
@@ -1851,6 +1962,7 @@ window.__ModuleLoader__.load({
         // Handing the conversation out is what this tab is opened for; the
         // ids are for a support ticket and sit underneath.
         h(ShareSection, { t, sessionId, conversation: upstream }),
+        showBilling ? h(SessionBilling, { key: JSON.stringify([sessionId, request?.requestId, request?.credentialVersion]), t, sessionId, requestId: request?.requestId, credentialVersion: request?.credentialVersion }) : null,
         h('section', { className: 'trae-card', 'aria-label': t('sessionIdsTitle') },
           h('header', { className: 'trae-card-head' }, h('h3', { className: 'trae-card-title' }, t('sessionIdsTitle'))),
           h(IdRow, {
@@ -2795,7 +2907,10 @@ window.__ModuleLoader__.load({
         ),
         row?.reasonCode && needsAttention(row) ? h('div', { className: 'trae-pool-muted' }, reasonLabel(t, row.reasonCode)) : null,
         cooldown ? h('div', { className: 'trae-pool-muted' }, t('retryAt').replace('{time}', timeLabel(row.retryAt))) : null,
-        h('div', { className: 'trae-pool-source' }, h('div', { className: 'trae-pool-row' }, h('span', { className: 'trae-pool-muted trae-pool-grow' }, `${t('quotaSource')} · ${props.quotaSource || t('quotaSourceUnknown')}`), action(t('quotaRefresh'), props.refreshQuota)), h('div', { className: 'trae-pool-muted' }, props.allowance || t('quotaUnknownShort'))),
+        h('div', { className: 'trae-pool-source' }, h('div', { className: 'trae-pool-row' }, h('span', { className: 'trae-pool-muted trae-pool-grow' }, `${t('quotaSource')} · ${quotaSourceText(t, props.quota)}`), action(t('quotaRefresh'), props.refreshQuota)), h('div', { className: 'trae-pool-muted' }, allowanceText(t, props.quota)),
+          ...(props.quota?.quotaSource === 'enterprise-console' ? props.quota.packs || [] : []).map((pack, index) =>
+            h(QuotaMeter, { key: `${pack.name}-${index}`, t, pack, dollars: props.quota.dollars, source: props.quota.quotaSource })),
+          ...enterpriseQuotaLines(t, props.quota).map(text => h('div', { key: text, className: 'trae-pool-muted' }, text))),
         props.warning ? h('div', { className: 'trae-pool-muted', style: { color: 'var(--dsw-alias-state-warn-primary)' } }, props.warning) : null,
         dirty ? h('div', { className: 'trae-pool-muted', role: 'status' }, t('unsavedNotice')) : null,
         open ? h('div', { className: 'trae-pool-detail', id: `trae-seat-detail-${seat.pat}` },
@@ -2838,19 +2953,11 @@ window.__ModuleLoader__.load({
         void props.loadSeatQuota(false)
         if (card.status?.phase === 'idle') props.checkStatus()
       }, [])
-      const quotaOf = seat => (quota.seats ?? []).find(row => row.seatId === seat.pat)
       const rowOf = seat => snapshot?.seats?.find(row => row.seatId === seat.pat)
-      const allowanceOf = seat => {
-        const value = quotaOf(seat)
-        if (quota.phase === 'error' || !value) return t('quotaUnknownShort')
-        const percent = remainingPercent(value)
-        return percent === null ? value.limit === null && value.packs?.length ? t('quotaUnlimited') : t('quotaUnknownShort') : remainingLine(t, value)
-      }
-      const sourceOf = seat => {
-        const value = quotaOf(seat)
-        if (!value) return ''
-        const source = value.consoleEmail || (value.source === 'console' || value.source?.includes('console') ? t('quotaConsoleSource') : value.patEmail || value.source || t('quotaPatSource'))
-        return source
+      const quotaOf = seat => {
+        const version = rowOf(seat)?.credentialVersion
+        if (!version || status.phase === 'error') return null
+        return (quota.seats ?? []).find(row => row.seatId === seat.pat && row.credentialVersion === version)
       }
       const warningOf = seat => {
         const value = quotaOf(seat)
@@ -2876,7 +2983,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'trae-pool-header' }, h('h3', null, t('seats')), h('span', { className: 'trae-pool-grow' }),
           ...[['all', 'allAccounts'], ['attention', 'attentionAccounts']].map(([value, label]) => h(P.Button, { key: value, type: 'button', variant: filter === value ? 'outline' : 'ghost', size: 'sm', 'aria-pressed': filter === value, onClick: () => setFilter(value) }, t(label)))),
         h('div', { className: 'trae-pool-muted' }, t('seatsHint')),
-        seats.map((seat, index) => filter === 'attention' && !needsAttention(rowOf(seat)) ? null : h(SeatRow, { key: seat.pat, t, seat, index, count: seats.length, credentials: pool.credentials ?? {}, row: rowOf(seat), busy: pool.busy, writable: pool.writable, quotaSource: sourceOf(seat), refreshQuota: () => props.refreshSeatQuota(seat), allowance: allowanceOf(seat), warning: warningOf(seat), staged: props.staged, fieldState: props.fieldState, onStage: props.onStage, onSave: props.onSave, onCancel: props.onCancel, validateSeat: props.validateSeat, onRemove: props.removeSeat, onMove: props.moveSeat })),
+        seats.map((seat, index) => filter === 'attention' && !needsAttention(rowOf(seat)) ? null : h(SeatRow, { key: seat.pat, t, seat, index, count: seats.length, credentials: pool.credentials ?? {}, row: rowOf(seat), busy: pool.busy, writable: pool.writable, quota: quota.phase === 'error' ? null : quotaOf(seat), refreshQuota: () => props.refreshSeatQuota(seat), warning: warningOf(seat), staged: props.staged, fieldState: props.fieldState, onStage: props.onStage, onSave: props.onSave, onCancel: props.onCancel, validateSeat: props.validateSeat, onRemove: props.removeSeat, onMove: props.moveSeat })),
         pool.error ? h('div', { role: 'alert', className: 'trae-pool-muted' }, t(pool.error)) : null,
         h(StatusBlock, { t, status: card.status ?? { phase: 'idle' }, checkStatus: props.checkStatus }),
         h('div', { className: 'trae-pool-detail' }, h('strong', null, t('poolMode')),
@@ -3405,13 +3512,14 @@ window.__ModuleLoader__.load({
       // left. The line itself opens the editor, the way the row's own "edit"
       // button does — one affordance, not two.
       if (!open) {
-        const percent = remainingPercent(quota.value)
+        const percent = quota.phase === 'error' ? null : remainingPercent(quota.value)
         const parts = []
         if (state.status.phase === 'ready') parts.push(t('collapsedReady').replace('{n}', String(state.status.models.length)))
         else if (state.status.phase === 'error' || state.status.phase === 'empty') parts.push(t('failed'))
         else parts.push(t('checking'))
+        if (quota.phase !== 'error' && quota.value?.quotaSource === 'enterprise-console') parts.push(t('memberAllowance'))
         if (percent !== null) parts.push(t('collapsedQuota').replace('{percent}', formatPercent(percent)))
-        else if (quota.value?.limit === null && (quota.value?.packs.length ?? 0) > 0) parts.push(t('quotaUnlimited'))
+        else parts.push(allowanceText(t, quota.phase === 'error' ? null : quota.value))
         const dotState = state.status.phase === 'ready' ? (percent !== null && percent < 15 ? 'warning' : 'done')
           : state.status.phase === 'checking' || state.status.phase === 'idle' ? 'ongoing' : 'error'
         const line = h('div', {
@@ -3487,6 +3595,14 @@ window.__ModuleLoader__.load({
             ),
           h(StatusBlock, { t, status: state.status, checkStatus: props.checkStatus }),
           h(QuotaBlock, { t, quota, refresh: props.refreshQuota }),
+          h('details', null, h('summary', { style: { cursor: 'pointer' } }, t('enterpriseOptions')),
+            h('div', { className: 'trae-pool-field' },
+              ...ENTERPRISE_IDS.map(field => h(P.SettingsValueField, { key: field, id: `trae-${field}`, label: t(field), disabled: !state.writable,
+                text: state.enterprise?.[field]?.text ?? '', onEdit: text => props.edit(field, text) })),
+              h('p', { className: 'trae-pool-muted' }, t('enterpriseSecretHint').replace('{ref}', state.enterpriseSecretRef)),
+              ...ENTERPRISE_SWITCHES.map(field => h(P.SegmentedControl, { key: field, id: `trae-${field}`, label: t(field), disabled: !state.writable,
+                value: state.enterprise?.[field]?.text ?? 'off', options: [{ value: 'off', label: t('choicesEnabledOff') }, { value: 'on', label: t('choicesEnabledOn') }],
+                onChange: choice => props.edit(field, choice) })))),
           h(ChoicesSwitch, { t, field: state.suggest, disabled: !state.writable, edit: props.edit }),
           // Nothing to delegate while the cards are off, so the field below
           // follows the switch above it rather than standing there live.
@@ -3762,7 +3878,11 @@ window.__ModuleLoader__.load({
             order: 100,
             label: () => t('sessionTabTitle'),
             locale: NS,
-            inject: sessionId => ({ sessionId, hooks: { traeModel: directoryFor(sessionId) } }),
+            inject: sessionId => ({
+              sessionId,
+              hooks: { traeModel: directoryFor(sessionId), traeBillingSettings: card.scope, traeUsage: usage.entry(sessionId).usage },
+              watchUsage: () => usage.watch(sessionId),
+            }),
           }, SessionTab)))
           scope.effect(() => () => { presence.dispose() }, 'dsh-trae-pat-pool: session tab presence')
           // What tells it which sessions are on screen and what they picked:

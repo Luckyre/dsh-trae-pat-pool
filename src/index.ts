@@ -28,6 +28,8 @@ import { TraeCueReporter } from './trae/cue.ts'
 import { isCnHost, traeAppName, traeDebugLine, TRAE_APP_VERSION } from './trae/debug.ts'
 import { TraeUserInfo } from './trae/user.ts'
 import { TraeQuota, type QuotaSeat } from './trae/quota.ts'
+import { TraeEnterpriseQuota } from './trae/enterprise-quota.ts'
+import type { SessionBilling } from './trae/session-billing.ts'
 import { mirrorAndShare } from './trae/mirror.ts'
 import { TranscriptStore, transcriptMessage, transcriptOf, userTurns } from './trae/transcript.ts'
 import { conversationTurns, localShareBody, objectId, type ConversationTurn } from './trae/local-share.ts'
@@ -152,6 +154,11 @@ export interface Config {
   consoleEmailEnv: Volatile<string>
   /** Credential reference holding that account's console password. */
   consolePasswordEnv: Volatile<string>
+  enterpriseQuotaEnabled: Volatile<boolean>
+  enterpriseSessionBilling: Volatile<boolean>
+  enterpriseTenantId: Volatile<string>
+  enterpriseAppId: Volatile<string>
+  enterpriseAppSecretEnv: Volatile<string>
   clientId: string
   appId: string
   ideVersionCode: string
@@ -236,6 +243,16 @@ export const Config: Schema<Config> = Schema.object({
     .description('企业控制台邮箱在凭据库里的名字'),
   consolePasswordEnv: Schema.string().role('credential-ref').default('TRAE_CONSOLE_PASSWORD').volatile()
     .description('企业控制台密码在凭据库里的名字'),
+  enterpriseQuotaEnabled: Schema.boolean().default(false).volatile()
+    .description('通过企业 OpenAPI 查询席位的成员限额（需要 quota:read）'),
+  enterpriseSessionBilling: Schema.boolean().default(false).volatile()
+    .description('允许查询当前会话的官方用量明细（需要 statistics:read）'),
+  enterpriseTenantId: Schema.string().default('').volatile()
+    .description('创建 OpenAPI 应用的企业租户数字 ID，须与席位 PAT 匹配'),
+  enterpriseAppId: Schema.string().default('').volatile()
+    .description('企业 OpenAPI 应用的公开 ID'),
+  enterpriseAppSecretEnv: Schema.string().role('credential-ref').default('TRAE_ENTERPRISE_APP_SECRET').volatile()
+    .description('企业 OpenAPI 应用密钥在凭据库里的名字'),
   clientId: Schema.string().default(CLI_CLIENT_ID),
   appId: Schema.string().default('7b3f9dc2-8a4e-5c6d-2f1b-9e4a3c5b7df0'),
   ideVersionCode: Schema.string().default('20260908'),
@@ -534,45 +551,41 @@ export function apply(ctx: Context, config: Config): void {
    * A seat that has no usable PAT contributes no row rather than failing the
    * others: one broken seat must not hide the rest.
    */
+  const enterprise = new TraeEnterpriseQuota({
+    settings: () => ({
+      quotaEnabled: config.enterpriseQuotaEnabled.get(), billingEnabled: config.enterpriseSessionBilling.get(),
+      tenantId: config.enterpriseTenantId.get().trim(), appId: config.enterpriseAppId.get().trim(),
+      secretRef: config.enterpriseAppSecretEnv.get().trim(),
+    }),
+    readSecret: async ref => ((await (anyCtx.get('credentials') as CredentialsService | undefined)?.resolve(ref))?.value),
+  })
+  const resolveQuotaSeat = async (seat: TraeSeat): Promise<QuotaSeat> => {
+    const revision = enterprise.revision
+    const session = await pool.sessionFor(seat.pat)
+    const ticket = await poolView.observeRequest(seat.pat, session)
+    const reader = pool.consoleFor(seat)
+    return {
+      id: seat.pat, name: seat.name, token: session.token, credentialVersion: ticket.credentialVersion,
+      isCurrent: async () => await ticket.isCurrent() && enterprise.revision === revision,
+      ...session.email ? { email: session.email } : {},
+      ...seat.email ? { consoleEmail: (await readSecret(seat.email))?.trim() } : {},
+      ...reader ? { console: reader } : {},
+    }
+  }
   const quota = new TraeQuota({
+    enterprise: (seat, force) => enterprise.quota(seat, force),
     host,
     payHost: config.payHost,
     userAgent,
     headers: token => traeHeaders(identity, token, 'application/json'),
     seat: async (id) => {
       const seat = pool.seats().find(s => s.pat === id)
-      if (!seat) return undefined
-      const session = await pool.sessionFor(id)
-      const ticket = await poolView.observeRequest(id, session)
-      const reader = pool.consoleFor(seat)
-      return {
-        id, name: seat.name, token: session.token, credentialVersion: ticket.credentialVersion,
-        ...session.email ? { email: session.email } : {},
-        ...seat.email ? { consoleEmail: (await readSecret(seat.email))?.trim() } : {},
-        ...reader ? { console: reader } : {},
-      }
+      return seat ? resolveQuotaSeat(seat) : undefined
     },
     seats: async () => {
       const out: QuotaSeat[] = []
       for (const seat of pool.seats()) {
-        let session: Awaited<ReturnType<typeof pool.sessionFor>>
-        try {
-          session = await pool.sessionFor(seat.pat)
-        } catch {
-          continue
-        }
-        const ticket = await poolView.observeRequest(seat.pat, session)
-        const reader = pool.consoleFor(seat)
-        out.push({
-          id: seat.pat,
-          name: seat.name,
-          token: session.token,
-          credentialVersion: ticket.credentialVersion,
-          ...session.email ? { email: session.email } : {},
-          // The figures come from THIS console account, not from the PAT.
-          ...seat.email ? { consoleEmail: (await readSecret(seat.email))?.trim() } : {},
-          ...reader ? { console: reader } : {},
-        })
+        try { out.push(await resolveQuotaSeat(seat)) } catch { /* omit this seat */ }
       }
       return out
     },
@@ -629,13 +642,15 @@ export function apply(ctx: Context, config: Config): void {
   // A PAT saved from the UI changes no config field; drop the cached JWT.
   ctx.on('credentials/reference-updated' as never, ((ref: string) => {
     poolView.invalidate(ref)
+    const seatCredentialChanged = pool.seats().some(seat => seat.pat === ref || seat.email === ref || seat.password === ref)
+    if (ref === config.enterpriseAppSecretEnv.get().trim() || seatCredentialChanged) enterprise.reset()
     // A seat's credential changed — its PAT, or its console login. Reset only
     // the seat that owns it: the other seats keep their warm JWTs and their
     // console sessions. A changed PAT also invalidates what was measured
     // about it (the old measurement was about a secret that no longer
     // exists); a changed console password says nothing about the seat's
     // quota ability, so its measurement stays.
-    if (pool.seats().some((seat) => seat.pat === ref || seat.email === ref || seat.password === ref)) {
+    if (seatCredentialChanged) {
       void pool.resetByRef(ref)
       quota.reset(); userInfo.reset(); catalog.reset(); for (const c of shareClients.values()) c.reset()
       return
@@ -645,7 +660,7 @@ export function apply(ctx: Context, config: Config): void {
     // cached console session, not the JWT.
     if (ref === config.consolePasswordEnv.get() || ref === config.consoleEmailEnv.get()) { quota.reset() }
   }) as never)
-  ctx.on('loader/volatile-update' as never, (() => { poolView.rosterChanged(); auth.reset(); quota.reset(); userInfo.reset(); catalog.reset(); for (const c of shareClients.values()) c.reset() }) as never)
+  ctx.on('loader/volatile-update' as never, (() => { enterprise.reset(); poolView.rosterChanged(); auth.reset(); quota.reset(); userInfo.reset(); catalog.reset(); for (const c of shareClients.values()) c.reset() }) as never)
 
   // One catalog refresh per plugin start, without waiting for the first turn:
   // reloading the plugin is how a user asks for a fresh model list. A failure
@@ -769,6 +784,27 @@ export function apply(ctx: Context, config: Config): void {
           if (!sessionId) return Response.json({ ok: false, error: 'expected ?session=<id>' }, { status: 400 })
           const requestUsage = usage.get(sessionId)
           if (params.get('view') === 'usage') return Response.json({ ok: true, value: { session: sessionId, request: requestUsage } })
+          if (params.get('view') === 'billing') {
+            let billing: SessionBilling = { status: 'unavailable' }
+            const seatId = requestUsage?.seatId
+            const conversation = requestUsage?.conversation
+            const marked = params.has('requestId') || params.has('credentialVersion')
+            const snapshotMatches = !marked || (params.get('requestId') === requestUsage?.requestId && params.get('credentialVersion') === requestUsage?.credentialVersion)
+            if (snapshotMatches && config.enterpriseSessionBilling.get() && conversation && seatId && requestUsage?.phase === 'completed' && requestUsage.credentialVersion && poolView.has(seatId)) {
+              try {
+                const session = await pool.sessionFor(seatId)
+                const ticket = await poolView.observeRequest(seatId, session)
+                if (ticket.credentialVersion === requestUsage.credentialVersion) {
+                  const revision = enterprise.revision
+                  const answer = await enterprise.billing({ token: session.token, credentialVersion: ticket.credentialVersion }, conversation, params.has('refresh'))
+                  const valid = await ticket.isCurrent()
+                  const latest = usage.get(sessionId)
+                  if (valid && enterprise.revision === revision && latest?.requestId === requestUsage.requestId && latest.credentialVersion === ticket.credentialVersion && latest.conversation === conversation) billing = answer
+                }
+              } catch { /* leave the result unavailable */ }
+            }
+            return Response.json({ ok: true, value: billing })
+          }
           const turn = adapter.sessionInfo(sessionId)
           // The account id only matters for the diagnostic line, and reading it
           // must never cost the answer: GetUserInfo is asked once per JWT and

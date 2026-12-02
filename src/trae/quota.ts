@@ -19,8 +19,8 @@
  * the host from `CheckLogin`'s `AIPayHost` (asked for with `GetAIPayHost`), so
  * this does too, and falls back to `api.trae.cn` when that yields nothing.
  *
- * An answer the parser does not recognise is passed through (trimmed) for the
- * UI to show rather than reported as "no quota".
+ * Unrecognised responses carry a fixed diagnostic. Upstream error messages
+ * and unknown payloads may contain credentials and are never display data.
  *
  * Measured with an enterprise (ToB) PAT on 2026-10-13: this API is the CN
  * consumer one and knows nothing about an enterprise seat's quota.
@@ -36,7 +36,8 @@
  * an account with no quota.
  */
 
-import { decodeJwt, parseExpiry, type TraeAuthProvider } from './auth.ts'
+import { decodeJwt, parseExpiry } from './auth.ts'
+import type { EnterpriseQuota } from './enterprise-quota.ts'
 
 /** Tried in order: the enterprise CLI's path first, then the IDE's. */
 export const QUOTA_PATHS = ['/trae/api/v1/pay/ide_user_ent_usage', '/trae/api/v2/pay/ide_user_ent_usage'] as const
@@ -45,30 +46,33 @@ export const CHECK_LOGIN_PATH = '/cloudide/api/v3/trae/CheckLogin'
 /** The IDE's `ug` host for CN, used when CheckLogin names no pay host. */
 export const FALLBACK_PAY_HOST = 'https://api.trae.cn'
 
-export interface QuotaPack {
-  name: string
-  /** `null` = unlimited. */
+interface QuotaAmounts {
+  /** A null limit means unlimited only when limitKnown is not false. */
   limit: number | null
-  used: number
-  /** `null` = unlimited. */
+  limitKnown?: boolean
+  /** Missing or incomplete spend cannot establish a remaining balance. */
+  used: number | null
+  usageKnown?: boolean
   remaining: number | null
+}
+
+export interface QuotaPack extends QuotaAmounts {
+  name: string
   /** Epoch ms the pack ends, when upstream says. */
   endsAt?: number
 }
 
-export interface QuotaSnapshot {
+export interface QuotaSnapshot extends QuotaAmounts {
   credentialVersion?: string | null
   packs: QuotaPack[]
-  /** Totals over `packs`; `null` when any pack is unlimited. */
-  limit: number | null
-  used: number
-  remaining: number | null
+  quotaSource?: 'enterprise-console' | 'ide'
+  enterpriseQuota?: EnterpriseQuota
   /** Upstream bills this account in US dollars rather than credits. */
   dollars: boolean
   /** Earliest end among the packs. */
   endsAt?: number
   fetchedAt: number
-  /** Only when the answer had no recognisable pack list: a trimmed copy of it. */
+  /** Fixed diagnostic for an unrecognised payload. Never contains upstream text. */
   raw?: string
   /** `host + path` that produced this snapshot, for the UI to name when it is empty. */
   source?: string
@@ -77,7 +81,7 @@ export interface QuotaSnapshot {
   /** The enterprise tenant id from the JWT, when there is one. */
   tenant?: string
   /** Per-model usage, when it came from the enterprise console (see `tob.ts`). */
-  models?: { name: string; tokens: number; cost: number }[]
+  models?: { name: string; tokens: number | null; cost: number | null }[]
   /** The seat this snapshot belongs to (its PAT reference). */
   seatId?: string
   /** The seat's label, as the user typed it. */
@@ -143,13 +147,41 @@ function payload(body: Json): Json | undefined {
   return undefined
 }
 
-function businessError(body: Json): string | undefined {
+const UNRECOGNISED = '无法识别额度数据格式'
+const UNKNOWN_AMOUNTS: QuotaAmounts = { limitKnown: false, limit: null, usageKnown: false, used: null, remaining: null }
+
+export function packAmounts(limit: number | undefined, used: number | null): QuotaAmounts {
+  const finiteLimit = limit !== undefined && limit >= 0 ? limit : null
+  return {
+    limitKnown: limit !== undefined, limit: finiteLimit,
+    usageKnown: used !== null, used,
+    remaining: finiteLimit !== null && used !== null ? Math.max(0, finiteLimit - used) : null,
+  }
+}
+
+/** A complete sum needs a reported value for every component. */
+export function completeSum(values: readonly (number | null)[]): number | null {
+  let total = 0
+  for (const n of values) {
+    if (n === null) return null
+    total += n
+  }
+  return Number.isFinite(total) ? total : null
+}
+
+export function quotaTotals(packs: QuotaAmounts[]): QuotaAmounts {
+  const unlimited = packs.some(p => p.limitKnown !== false && p.limit === null)
+  const limit = completeSum(packs.map(p => p.limit))
+  const used = completeSum(packs.map(p => p.used))
+  return { limit, limitKnown: unlimited || limit !== null, used, usageKnown: used !== null,
+    remaining: completeSum(packs.map(p => p.remaining)) }
+}
+
+function businessError(body: Json): boolean {
   const meta = objectAt(body, 'ResponseMetadata')
   const source = objectAt(meta, 'Error') ?? body
   const code = field(source, 'code', 'Code')
-  const message = field(source, 'message', 'Message', 'msg')
-  if (code === undefined || code === 0 || code === '0') return undefined
-  return [String(code), typeof message === 'string' ? message : ''].filter(Boolean).join(' ')
+  return code !== undefined && code !== 0 && code !== '0'
 }
 
 /**
@@ -159,64 +191,48 @@ function businessError(body: Json): string | undefined {
  * @throws when upstream answered with a business error and no pack list.
  */
 export function parseQuota(body: unknown, now = Date.now()): QuotaSnapshot {
-  const empty: QuotaSnapshot = { packs: [], limit: 0, used: 0, remaining: 0, dollars: false, fetchedAt: now }
-  if (!isObject(body)) return { ...empty, raw: String(body).slice(0, 2000) }
+  const unknown: QuotaSnapshot = { ...UNKNOWN_AMOUNTS, packs: [], quotaSource: 'ide', dollars: false, fetchedAt: now, raw: UNRECOGNISED }
+  if (!isObject(body)) return unknown
+  if (businessError(body)) throw new Error('Trae 拒绝了额度查询')
   const data = payload(body)
-  if (!data) {
-    const error = businessError(body)
-    if (error) throw new Error(`Trae 拒绝了额度查询：${error}`)
-    return { ...empty, raw: JSON.stringify(body).slice(0, 2000) }
-  }
+  if (!data) return unknown
   const list = field(data, ...LIST_KEYS) as unknown[]
   const packs: QuotaPack[] = []
-  // A pack whose limit keys exist but read 0 is a recognised format saying
-  // "no quota" (free tier); only entries with no known key at all count as
-  // "the format changed on us".
-  let recognized = false
+  let incomplete = false
   for (const [index, entry] of list.entries()) {
-    if (!isObject(entry)) continue
+    if (!isObject(entry)) { incomplete = true; continue }
     const base = objectAt(entry, 'entitlement_base_info', 'entitlementBaseInfo')
+    const endsAt = parseExpiry(field(base, 'end_time', 'endTime') ?? field(entry, 'expire_time', 'expireTime'))
+    if (endsAt !== undefined && endsAt <= now) continue
     const subscription = objectAt(objectAt(base, 'product_extra', 'productExtra'), 'subscription_extra', 'subscriptionExtra')
     const quotas = [objectAt(base, 'quota'), objectAt(subscription, 'quota'), objectAt(entry, 'quota')]
     const limit = firstNumber(quotas, LIMIT_KEYS)
-    if (limit === undefined) continue
-    recognized = true
+    if (limit === undefined) { incomplete = true; continue }
     if (limit === 0) continue
-    const endsAt = parseExpiry(field(base, 'end_time', 'endTime') ?? field(entry, 'expire_time', 'expireTime'))
-    if (endsAt !== undefined && endsAt <= now) continue
-    const used = Math.max(0, firstNumber([objectAt(entry, 'usage'), ...quotas], USED_KEYS) ?? 0)
-    const unlimited = limit < 0
+    const used = firstNumber([objectAt(entry, 'usage'), ...quotas], USED_KEYS)
     const desc = field(entry, 'display_desc', 'displayDesc')
     const productType = numberOf(field(base, 'product_type', 'productType'))
     packs.push({
       name: typeof desc === 'string' && desc.trim() ? desc.trim()
         : productType !== undefined && PRODUCT_NAMES[productType] ? PRODUCT_NAMES[productType]!
           : `套餐 ${index + 1}`,
-      limit: unlimited ? null : limit,
-      used,
-      remaining: unlimited ? null : Math.max(limit - used, 0),
+      ...packAmounts(limit, used !== undefined && used >= 0 ? used : null),
       ...endsAt !== undefined ? { endsAt } : {},
     })
   }
-  const unlimited = packs.some(p => p.limit === null)
   const ends = packs.map(p => p.endsAt).filter((t): t is number => t !== undefined)
-  const snapshot: QuotaSnapshot = {
+  return {
+    ...quotaTotals(incomplete ? [...packs, UNKNOWN_AMOUNTS] : packs),
     packs,
-    limit: unlimited ? null : packs.reduce((sum, p) => sum + p.limit!, 0),
-    used: packs.reduce((sum, p) => sum + p.used, 0),
-    remaining: unlimited ? null : packs.reduce((sum, p) => sum + p.remaining!, 0),
+    quotaSource: 'ide',
     dollars: field(data, 'is_dollar_usage_billing', 'isDollarUsageBilling') === true,
     fetchedAt: now,
+    ...incomplete && packs.length === 0 ? { raw: UNRECOGNISED } : {},
     ...ends.length > 0 ? { endsAt: Math.min(...ends) } : {},
   }
-  // A pack list was present but carried no limit key we know: show the answer
-  // instead of claiming the account has nothing. Packs that read a known 0
-  // limit are a normal "no quota" answer, not a format change.
-  if (packs.length === 0 && list.length > 0 && !recognized) snapshot.raw = JSON.stringify(body).slice(0, 2000)
-  return snapshot
 }
 
-class QuotaHttpError extends Error {
+export class QuotaHttpError extends Error {
   constructor(message: string, readonly status: number) { super(message) }
 }
 
@@ -256,11 +272,15 @@ export interface QuotaOptions {
    */
   seats: () => Promise<QuotaSeat[]>
   seat?: (id: string) => Promise<QuotaSeat | undefined>
+  /** Independent official member quota, keyed and cached by its own reader. */
+  enterprise?: (seat: QuotaSeat, force: boolean) => Promise<EnterpriseQuota | undefined>
 }
 
 /** One seat's material: the token the quota is asked with, and its console. */
 export interface QuotaSeat {
   credentialVersion?: string | null
+  /** Revalidate the ticket immediately before exposing the result. */
+  isCurrent?: () => Promise<boolean>
   /** The seat's id — its PAT reference. */
   id: string
   /** The seat's label, as the user typed it. */
@@ -312,8 +332,33 @@ export class TraeQuota {
     this.cached.delete(id); this.pending.delete(id); this.payHosts.delete(id); this.preferred.delete(id)
   }
 
-  /** One seat's snapshot, from the cache when it is young enough. */
   private async readOne(seat: QuotaSeat, force: boolean): Promise<QuotaSnapshot> {
+    const snapshot = await this.composeSeat(seat, force)
+    if (seat.isCurrent && !await seat.isCurrent()) throw new Error('席位凭据已更新，请刷新额度')
+    return snapshot
+  }
+
+  private async composeSeat(seat: QuotaSeat, force: boolean): Promise<QuotaSnapshot> {
+    const tenant = enterpriseTenant(seat.token)
+    const enterprise = this.opts.enterprise
+    if (!enterprise || tenant === undefined) return this.readBase(seat, force)
+    // Only the personal snapshot belongs in the personal cache. A changed app
+    // secret or tenant must take effect even when that snapshot is still fresh.
+    const [base, official] = await Promise.allSettled([this.readBase(seat, force), enterprise(seat, force)])
+    const enterpriseQuota = official.status === 'fulfilled' ? official.value : { status: 'unavailable' } as const
+    if (base.status === 'fulfilled') return enterpriseQuota ? { ...base.value, enterpriseQuota } : base.value
+    if (!enterpriseQuota) throw base.reason
+    return {
+      ...UNKNOWN_AMOUNTS, enterpriseQuota, seat: 'enterprise', tenant,
+      packs: [], dollars: false, fetchedAt: Date.now(), seatId: seat.id, seatName: seat.name,
+      credentialVersion: seat.credentialVersion ?? null,
+      ...seat.email ? { patEmail: seat.email } : {},
+      ...seat.consoleEmail ? { consoleEmail: seat.consoleEmail } : {},
+    }
+  }
+
+  /** One seat's personal snapshot, from the cache when it is young enough. */
+  private async readBase(seat: QuotaSeat, force: boolean): Promise<QuotaSnapshot> {
     const ttl = this.opts.ttlMs ?? 60_000
     const version = seat.credentialVersion ?? null
     const cached = this.cached.get(seat.id)
@@ -425,7 +470,12 @@ export class TraeQuota {
       snapshot.source = source
       snapshot.seatId = seat.id
       if (seat.name) snapshot.seatName = seat.name
-      if (tenant !== undefined) { snapshot.seat = 'enterprise'; snapshot.tenant = tenant }
+      if (tenant !== undefined) {
+        snapshot.seat = 'enterprise'
+        snapshot.tenant = tenant
+        // The IDE's empty personal entitlement carries no enterprise figures.
+        if (!snapshot.packs.length) Object.assign(snapshot, UNKNOWN_AMOUNTS)
+      }
       if (snapshot.raw === undefined && snapshot.packs.length > 0) {
         this.preferred.set(seat.id, target)
         return snapshot
@@ -494,24 +544,18 @@ export class TraeQuota {
         body: JSON.stringify({ require_usage: true }),
         signal: AbortSignal.timeout(20_000),
       })
-    } catch (error) {
-      throw new QuotaHttpError(`Trae：无法连接 ${host}（${error instanceof Error ? error.message : String(error)}）`, 0)
+    } catch {
+      throw new QuotaHttpError('Trae：无法连接额度服务', 0)
     }
-    const text = await res.text()
     if (!res.ok) {
-      // A gateway's HTML error page says nothing the status does not.
-      let detail = text.trim().startsWith('<') ? '' : text.trim()
-      try {
-        const body = JSON.parse(text) as unknown
-        if (isObject(body)) detail = [field(body, 'code'), field(body, 'message')].filter(v => v !== undefined).join(' ')
-      } catch { /* keep text */ }
+      void res.body?.cancel().catch(() => {})
       const hint = res.status === 404 ? '，该地址不提供此接口' : res.status === 401 || res.status === 403 ? '，该地址不接受当前令牌' : ''
-      throw new QuotaHttpError(`Trae 额度查询失败（${host}，HTTP ${res.status}${hint}）${detail ? `：${detail.slice(0, 300)}` : ''}`, res.status)
+      throw new QuotaHttpError(`Trae 额度查询失败（HTTP ${res.status}${hint}）`, res.status)
     }
     try {
-      return JSON.parse(text) as unknown
+      return await res.json() as unknown
     } catch {
-      throw new QuotaHttpError(`Trae 额度查询返回的不是 JSON（${host}）：${text.trim().slice(0, 300)}`, res.status)
+      throw new QuotaHttpError(`Trae 额度查询返回的不是 JSON（HTTP ${res.status}）`, res.status)
     }
   }
 }

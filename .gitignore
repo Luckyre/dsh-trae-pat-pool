@@ -2,3 +2,22 @@ node_modules/
 lib/testing.mjs
 *.tgz
 .DS_Store
+
+# Local credentials and request captures
+.env
+.env.*
+!.env.example
+.npmrc
+.netrc
+.pypirc
+auth.json
+credentials.json
+*.key
+*.pem
+*.p12
+*.pfx
+id_rsa
+id_ed25519
+*.har
+__pycache__/
+/audit-test-*/

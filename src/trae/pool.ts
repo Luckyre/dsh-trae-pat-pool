@@ -426,6 +426,7 @@ export class TraePatPool {
     for (const ref of new Set([...this.auths.keys(), ...this.refs()])) this.generations.set(ref, (this.generations.get(ref) ?? 0) + 1)
     for (const auth of this.auths.values()) auth.reset()
     for (const reader of this.consoles.values()) reader.reset()
+    this.consoles.clear()
     this.probes = undefined
   }
 
@@ -458,11 +459,12 @@ export class TraePatPool {
    * a new console password says nothing about the seat's quota ability.
    */
   async resetByRef(ref: string): Promise<void> {
-    const seat = this.seats().find((s) => s.pat === ref || s.email === ref || s.password === ref)
-    if (!seat) return
-    this.auths.get(seat.pat)?.reset()
-    this.consoles.get(seat.pat)?.reset()
-    if (seat.pat === ref) await this.resetMember(seat.pat)
+    const seats = this.seats().filter(s => s.pat === ref || s.email === ref || s.password === ref)
+    for (const seat of seats) {
+      this.consoles.get(seat.pat)?.reset()
+      this.consoles.delete(seat.pat)
+    }
+    if (seats.some(seat => seat.pat === ref)) await this.resetMember(ref)
   }
 
   /**

@@ -6,7 +6,7 @@
 
 > 界面示意（演示数据）。实际账号、状态和额度以已安装插件为准。
 
-当前版本：**v0.15.1**。
+当前版本：**v0.16.0**。
 
 ---
 
@@ -28,10 +28,10 @@
 
 ### 1. 安装插件
 
-从 [Releases](https://github.com/Luckyre/dsh-trae-pat-pool/releases) 下载 `dsh-trae-pat-pool-0.15.1.tgz`，然后执行：
+从 [Releases](https://github.com/Luckyre/dsh-trae-pat-pool/releases) 下载 `dsh-trae-pat-pool-0.16.0.tgz`，然后执行：
 
 ```sh
-dsh plugin --profile desktop add ./dsh-trae-pat-pool-0.15.1.tgz
+dsh plugin --profile desktop add ./dsh-trae-pat-pool-0.16.0.tgz
 ```
 
 也可以在 DSH 侧栏 **插件 → 添加插件** 选择该安装包。安装后重启 DSH。
@@ -46,7 +46,7 @@ dsh plugin --profile desktop remove dsh-trae-pat-pool
 
 打开 **设置 → 左侧 Trae 号池 → 添加账号**，填入 Trae 企业控制台生成的 PAT，点击 **保存并验证**。
 
-企业版如需查看额度，再展开该账号，填写控制台邮箱与密码。密钥只写入 DSH 凭据库，不写入配置文件。
+企业版如需查看控制台个人用量，展开账号并填写控制台邮箱与密码。若要识别共享池及成员限额，请管理员按[配置说明](docs/CONFIGURATION.md#企业版额度口径)启用企业只读查询。
 
 已有 Cloud-IDE JWT（例如 `~/.trae/cli/auth.json` 的 `access_token`）也可以填入 PAT 框；JWT 过期后需要自行更新。
 
@@ -60,14 +60,15 @@ dsh plugin --profile desktop remove dsh-trae-pat-pool
 |---|---|
 | 只有一个 PAT | 直接填一个账号，默认行为与旧版一致 |
 | 有多个 PAT | 保持默认“故障转移”；想摊开额度与限流可改“逐请求轮转” |
-| 企业版要看额度 | 为账号填写控制台邮箱与密码；SSO-only 租户没有这条路径 |
+| 企业成员想看个人用量 | 在席位上配置控制台账号，读取该成员的基础与超额用量 |
+| 管理员想核对共享池及成员限额 | 开启企业只读查询，配置 `quota:read` 应用凭据；会话消耗来源另外需要 `statistics:read` |
 
 ## 安全边界
 
-- PAT、JWT 与控制台密码只进 DSH 凭据库；配置文件只保存引用名。
+- PAT、JWT、控制台密码和企业应用密钥存入 DSH 凭据库，配置文件保存相应的引用名。
 - 状态接口不返回 PAT、JWT、密码或上游原始错误正文。
 - `~/.dsh/.trae-pat-pool.json` 只记录冷却结论与时间，不含凭据。
-- 企业版额度认控制台账号：两个席位共用同一控制台账号会读到同一份数字；插件会提示 PAT 账号与控制台邮箱不一致。
+- 控制台个人用量跟随登录账号。官方成员限额查询会核对企业租户和 PAT 对应的成员身份。
 
 ## 更多文档
 
@@ -79,4 +80,4 @@ dsh plugin --profile desktop remove dsh-trae-pat-pool
 
 ## License
 
-MIT · Trae 接口为未公开内部接口，上游协议变化可能导致插件失效。
+MIT · 成员限额与会话用量采用 TRAE 企业版 OpenAPI。模型调用及个人控制台接口随上游客户端协议更新。

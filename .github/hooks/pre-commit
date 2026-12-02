@@ -1,0 +1,3 @@
+#!/bin/sh
+set -eu
+exec "${AUDIT_PYTHON:-python3}" -I tools/release-audit.py --staged

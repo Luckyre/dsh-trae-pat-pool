@@ -47,6 +47,17 @@ function poolOver(refs, { mode = 'failover', store, maxAttempts = 3 } = {}) {
   })
 }
 
+test('console account changes rebuild readers for every seat using the changed reference', async () => {
+  const seats = ['A', 'B'].map(pat => ({ pat, name: pat, email: 'EMAIL_SHARED', password: 'PASSWORD_SHARED' }))
+  const pool = new TraePatPool({ seats: () => seats, consoleFor: seat => ({ email: seat.email, reset() {} }) })
+  const original = seats.map(seat => pool.consoleFor(seat))
+  await pool.resetByRef('PASSWORD_SHARED')
+  for (const [i, seat] of seats.entries()) assert.notEqual(pool.consoleFor(seat), original[i])
+  seats[0] = { ...seats[0], email: 'EMAIL_REPLACED' }
+  pool.reset()
+  assert.equal(pool.consoleFor(seats[0]).email, 'EMAIL_REPLACED')
+})
+
 test('pool: a roster of one is not a pool', async () => {
   const store = tempStore()
   const pool = poolOver(['TRAE_PAT'], { store })

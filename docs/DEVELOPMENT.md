@@ -14,6 +14,19 @@ pnpm test           # 单测；无 python3 的环境中 ZIP 校验用例会跳�
 
 构建产物必须随源码提交；CI 会检查 bundle id、settings namespace 和浏览器端 namespace 一致。
 
+## 发布检查
+
+在项目根目录运行下列命令。仓库使用 Python 3 标准库扫描，检查结果只显示文件位置和规则类型。每次发布请保留同一份通过检查的安装包，计算其 SHA-256，并将二者上传到对应版本的 GitHub Release。
+
+```sh
+python3 tools/release-audit.py --staged
+python3 tools/release-audit.py --history
+npm pack --ignore-scripts
+python3 tools/release-audit.py --tarball dsh-trae-pat-pool-0.16.0.tgz
+```
+
+仓库截图发布前由维护者复核可见文字。真实账号测试使用本机 DSH 凭据库，测试用例使用虚构账号和离线响应。
+
 ## 源码结构
 
 - `src/index.ts`：宿主注册、配置、连接路由与凭据事件。

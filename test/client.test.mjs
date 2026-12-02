@@ -199,7 +199,7 @@ function browserHarness({ setSecret = async () => ({ ok: true }), describe, fetc
     subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn) },
     set: async (field, value) => { scope.value = { ...scope.value, [field]: value }; for (const fn of listeners) fn(); return true },
   }
-  const react = reactOverride ?? { createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }), useEffect() {}, useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}], useRef: value => ({ current: value }) }
+  const react = reactOverride ?? { createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }), useLayoutEffect() {}, useEffect() {}, useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}], useRef: value => ({ current: value }) }
   const components = new Map()
   let dictionaries
   const plugin = loadClient(react)
@@ -731,6 +731,169 @@ test('pool page: five counters, global session context, safe identity and quota 
     const failed = deepText(Page({ ...h.props, useTraePool: select => select(state), useTraeSeatQuota: select => select({ seats: [] }), useTraeCard: select => select({ status: { phase: 'ready', models: [] } }) }))
     assert.match(failed, /状态暂不可用/)
     assert.doesNotMatch(failed, /账号总数 0/)
+  } finally { h.restore() }
+})
+
+function quotaPageRow(h, value, lang = 'zh', currentVersion = 'credential-v1') {
+  const tree = h.components.get('dsh-trae-pat-pool')({ ...h.props,
+    t: key => h.dictionaries[lang][key],
+    useTraePool: select => select({ seats: [SEAT_A], credentials: {}, status: { phase: 'ready', value: poolValue([poolRow(SEAT_A, { credentialVersion: currentVersion })]) } }),
+    useTraeSeatQuota: select => select({ phase: 'ready', seats: [{ seatId: SEAT_A.pat, credentialVersion: 'credential-v1', ...value }] }),
+    useTraeCard: select => select({ status: { phase: 'ready', models: [] } }),
+  })
+  return deepText(nodesOf(tree).find(node => node.type?.name === 'SeatRow'))
+}
+
+test('quota evidence: roster replacement under the same PAT reference hides stale or unverifiable quota', () => {
+  const h = browserHarness()
+  try {
+    const quota = { ...quotaValue(80), quotaSource: 'enterprise-console', consoleEmail: 'old@example.com', enterpriseQuota: { status: 'matched', poolingEnabled: true } }
+    assert.match(quotaPageRow(h, quota), /old@example.com.*80%/)
+    for (const [value, currentVersion] of [[quota, 'replacement'], [quota, null], [{ ...quota, credentialVersion: null }, 'credential-v1']]) {
+      const text = quotaPageRow(h, value, 'zh', currentVersion)
+      assert.match(text, /额度未知/)
+      assert.doesNotMatch(text, /old@example.com|80%|企业共享池已启用/)
+    }
+  } finally { h.restore() }
+})
+
+test('quota evidence: seat distinguishes console member usage from official member limits and shared-pool status', () => {
+  const h = browserHarness()
+  try {
+    const value = { seat: 'enterprise', quotaSource: 'enterprise-console', consoleEmail: 'member@example.com',
+      packs: [{ name: '席位额度', limit: 600, used: null, remaining: null, usageKnown: false }], limit: 600, used: null, remaining: null, usageKnown: false,
+      enterpriseQuota: { status: 'matched', poolingEnabled: true, quotaType: 'price', granularity: 'all', basicLimit: 0, excessLimit: 240 } }
+    const zh = quotaPageRow(h, value)
+    for (const label of ['企业控制台', '成员个人额度', 'member@example.com', '上限 600', '用量未知', '企业共享池已启用', '成员基础限额', '成员超额限额', '¥240']) assert.ok(zh.includes(label), label)
+    assert.doesNotMatch(zh, /剩余 600|100%|¥840/)
+    const en = quotaPageRow(h, { ...value, enterpriseQuota: { status: 'matched', poolingEnabled: false, quotaType: 'token', granularity: 'per_model', basicLimit: 1500 } }, 'en')
+    for (const label of ['Member allowance', 'Seat allowance', 'Usage unknown', 'Enterprise pooling disabled', '1,500 tokens', 'per model']) assert.ok(en.includes(label), label)
+    assert.doesNotMatch(en, /¥|\p{Script=Han}/u)
+    for (const [status, label] of [['unmatched', '未匹配成员'], ['unavailable', '企业额度配置暂不可用']]) {
+      const partial = quotaPageRow(h, { ...value, enterpriseQuota: { status } })
+      assert.match(partial, /用量未知/)
+      assert.ok(partial.includes(label))
+      assert.doesNotMatch(partial, /企业共享池已启用/)
+    }
+    const ide = quotaPageRow(h, { ...value, quotaSource: 'ide', enterpriseQuota: undefined, consoleEmail: 'wrong@example.com', patEmail: 'pat@example.com' })
+    assert.match(ide, /IDE.*pat@example.com/)
+    assert.doesNotMatch(ide, /企业控制台.*wrong@example.com/)
+    const empty = { seat: 'enterprise', quotaSource: 'enterprise-console', packs: [], limitKnown: true, usageKnown: true, used: 0, limit: 0, remaining: 0 }
+    assert.match(quotaPageRow(h, empty), /没有额度包/)
+    assert.match(quotaPageRow(h, { ...empty, limitKnown: false, used: null, usageKnown: false, remaining: null }), /额度未知/)
+    assert.match(quotaPageRow(h, { ...empty, quotaSource: 'ide' }), /额度未知/)
+    assert.doesNotMatch(quotaPageRow(h, { ...empty, raw: 'unrecognized' }), /没有额度包/)
+    const observed = quotaPageRow(h, { ...value, packs: [{ name: '包一', used: 3, limit: 10, remaining: 7 }, { name: '包二', used: null, usageKnown: false, limit: 50, remaining: null }] })
+    assert.match(observed, /包一.*已用 3 \/ 10/)
+    assert.match(observed, /包二.*上限 50.*用量未知/)
+    assert.doesNotMatch(quotaPageRow(h, { error: 'quota_unavailable' }), /PAT 账号 ·|企业控制台/)
+  } finally { h.restore() }
+})
+
+test('quota evidence: missing and unlimited limits stay distinct in meters, source and usage remain visible', () => {
+  const h = browserHarness()
+  try {
+    const pack = { name: 'meter-pack', limitKnown: false, limit: null, usageKnown: false, used: null, remaining: null }
+    const value = { ...pack, packs: [pack], seat: 'enterprise', quotaSource: 'enterprise-console', models: [{ name: 'model', tokens: null, cost: null }] }
+    const t = key => h.dictionaries.zh[key]
+    const card = h.components.get('plugins.bundle.config')({ t, editorOpen: true, credentials: false, useTraeQuota: select => select({ phase: 'ready', value }), useTraeCard: select => select({ available: true, writable: true, tokenConfigured: false, status: { phase: 'ready', models: [] }, suggest: {}, delegate: {} }) })
+    const block = nodesOf(card).find(node => node.type?.name === 'QuotaBlock')
+    const tree = block.type(block.props)
+    const text = deepText(tree)
+    assert.match(text, /成员个人额度/)
+    assert.match(text, /上限未知/)
+    assert.match(text, /用量未知/)
+    assert.doesNotMatch(text, /不限量|0%|已用 0|null tokens/)
+    const meter = nodesOf(tree).find(node => node.type?.name === 'QuotaMeter')
+    for (const data of [pack, { ...pack, limitKnown: true, limit: 100 }, { ...pack, limitKnown: true, limit: null }]) {
+      const rendered = meter.type({ ...meter.props, pack: data })
+      assert.match(deepText(rendered), /用量未知/)
+      assert.equal(deepText(rendered).includes('不限量'), data.limitKnown && data.limit === null)
+      assert.equal(nodesOf(rendered).filter(node => typeof node.props?.style?.width === 'string' && node.props.style.width.endsWith('%')).length, 0)
+    }
+    const zero = quotaPageRow(h, { ...value, limitKnown: true, limit: 600, usageKnown: true, used: 0, remaining: 600 })
+    assert.match(zero, /剩余 600 \/ 600（100%）/)
+  } finally { h.restore() }
+})
+
+test('quota evidence: composer labels member scope for percentages and reports unknown usage on finite or unlimited plans', () => {
+  const h = browserHarness()
+  try {
+    const Chip = h.components.get('trae-quota')
+    const render = (changes, request = usage('one')) => deepText(Chip({ t: h.props.t, sessionId: 'one',
+      useTraeModel: select => select({ current: { provider: 'trae' } }), useTraeUsage: select => select({ phase: 'ready', request }),
+      useTraeQuota: select => select({ phase: 'ready', value: { ...quotaValue(80), seat: 'enterprise', quotaSource: 'enterprise-console', ...changes } }),
+      watchUsage: () => () => {}, refresh: () => {} }))
+    assert.match(render({}), /成员个人额度.*80%/)
+    for (const limit of [null, 250]) {
+      const text = render({ limit, used: null, usageKnown: false, limitKnown: true, remaining: null })
+      assert.match(text, /用量未知/)
+      assert.match(text, limit === null ? /不限量/ : /上限 250/)
+      assert.doesNotMatch(text, /100%|已用 0/)
+    }
+    assert.doesNotMatch(render({ credentialVersion: 'rotated' }), /成员个人额度|80%/)
+  } finally { h.restore() }
+})
+
+test('quota evidence: enterprise settings expose default-off switches and exclude the app secret from config', () => {
+  const forms = []
+  loadClient(undefined, forms).apply(hostCtx().ctx)
+  const [[, specs]] = forms
+  for (const name of ['enterpriseQuotaEnabled', 'enterpriseSessionBilling']) {
+    const spec = specs.find(row => row.field === name)
+    assert.ok(spec, name)
+    assert.equal(spec.format(undefined), 'off')
+    assert.deepEqual(spec.parse('on'), { kind: 'set', value: true })
+  }
+  for (const name of ['enterpriseTenantId', 'enterpriseAppId']) assert.ok(specs.some(row => row.field === name), name)
+  assert.equal(specs.some(row => row.field.toLowerCase().includes('secret')), false)
+})
+
+test('quota evidence: session billing is a manual lookup aborted when its session view is replaced', async () => {
+  const states = [], refs = [], effects = []
+  let cursor = 0
+  const reactOverride = { createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    useRef(value) { const i = cursor++; return refs[i] ??= { current: value } },
+    useState(value) { const i = cursor++; if (!(i in states)) states[i] = value; return [states[i], next => { states[i] = next }] },
+    useEffect(fn) { effects.push(fn) } }
+  const pending = deferred()
+  let reads = 0
+  const h = browserHarness({ reactOverride, fetcher: () => ++reads === 1 ? Response.json({ ok: true, value: { status: 'matched', sources: ['basic', 'pay_go'], modelCalls: 5 } }) : pending.promise })
+  try {
+    h.entry('conversation.input.right', 'trae-session-watch').inject('one').watch(true)
+    const Tab = h.components.get('trae-session')
+    const tabProps = h.entry('conversation.view', 'trae-session').inject('one')
+    let request = usage('one')
+    const tab = enabled => { cursor = 0; return Tab({ t: h.props.t, ...tabProps,
+      useTraeModel: sel => sel({ current: { provider: 'trae' } }), useTraeUsage: sel => sel({ phase: 'ready', request }), useTraeBillingSettings: sel => sel({ value: { enterpriseQuotaEnabled: true, enterpriseSessionBilling: enabled } }) }) }
+    const section = enabled => nodesOf(tab(enabled)).find(node => node.type?.name === 'SessionBilling')
+    assert.equal(section(false), undefined)
+    const billing = section(true)
+    assert.ok(billing, 'enabled session tab must offer a billing card')
+    const render = () => { cursor = 0; effects.length = 0; return billing.type(billing.props) }
+    const before = render()
+    const cleanups = effects.map(fn => fn()).filter(Boolean)
+    assert.match(deepText(before), /会话汇总/)
+    assert.equal(h.asked.length, 0)
+    const get = () => nodesOf(render()).find(n => n.type === 'button').props.onClick()
+    await get()
+    assert.match(deepText(render()), /基础额度.*按量.*模型调用数 5/)
+    const originalKey = billing.props.key
+    for (const next of [{ ...request, requestId: 'new-request' }, { ...request, credentialVersion: 'new-version' }]) {
+      request = next
+      assert.notEqual(section(true)?.props.key, originalKey, 'changing either identity must unmount the old result')
+      request = usage('one')
+    }
+    const stale = get()
+    const params = new URL(h.asked[1][0], 'https://example.com').searchParams
+    assert.equal(params.get('requestId'), request.requestId)
+    assert.equal(params.get('credentialVersion'), request.credentialVersion)
+    assert.match(h.asked[1][0], /session\?session=one&view=billing/)
+    for (const cleanup of cleanups) cleanup()
+    assert.ok(h.asked[1][1].signal.aborted)
+    pending.resolve(Response.json({ ok: true, value: { status: 'matched', sources: ['pay_go'], modelCalls: 99 } }))
+    await stale
+    assert.doesNotMatch(deepText(render()), /99/)
   } finally { h.restore() }
 })
 

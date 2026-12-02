@@ -1,5 +1,7 @@
 // Entry for `npm run build:test`: re-exports the pure internals the unit tests
 // in internals.test.mjs exercise, bundled to lib/testing.mjs.
+export { TraeEnterpriseQuota } from '../src/trae/enterprise-quota.ts'
+export { parseSessionBilling } from '../src/trae/session-billing.ts'
 export { RequestUsage } from '../src/trae/request-usage.ts'
 export { TraePoolView } from '../src/trae/pool-view.ts'
 export { apply, Config, POOL_ROUTE, POOL_VALIDATE_ROUTE, SESSION_ROUTE, QUOTA_ROUTE } from '../src/index.ts'

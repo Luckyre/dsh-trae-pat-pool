@@ -25,7 +25,7 @@
  * config. SSO-only tenants cannot use this path.
  */
 
-import type { QuotaPack, QuotaSnapshot } from './quota.ts'
+import { completeSum, packAmounts, quotaTotals, type QuotaPack, type QuotaSnapshot, QuotaHttpError } from './quota.ts'
 
 export const TOB_CONSOLE_HOST = 'https://console.enterprise.trae.cn'
 export const TOB_LOGIN_PATH = '/trae/gtm/tob/api/v1/account/login'
@@ -47,70 +47,61 @@ function num(value: unknown): number | undefined {
   return typeof n === 'number' && Number.isFinite(n) ? n : undefined
 }
 
-/** Σ `total_cost_currency` over a `*_usage_details` / `*_detail_list` array. */
-function costOf(list: unknown): number {
-  if (!Array.isArray(list)) return 0
-  let total = 0
-  for (const entry of list) {
-    if (isObject(entry)) total += num(entry.total_cost_currency) ?? 0
-  }
-  return total
+function amount(v: unknown): number | null {
+  const n = num(v)
+  return n !== undefined && n >= 0 ? n : null
+}
+
+/** Absence, an empty list, or one unpriced model cannot establish spend. */
+function costOf(list: unknown): number | null {
+  if (!Array.isArray(list) || list.length === 0) return null
+  return completeSum(list.map(model => isObject(model) ? amount(model.total_cost_currency) : null))
 }
 
 export interface TobUsageModel {
   name: string
-  tokens: number
-  cost: number
+  tokens: number | null
+  cost: number | null
 }
 
-/**
- * Turn the console's two answers into the same snapshot shape the IDE API
- * produces: one pack for the seat allowance, one for pay-as-you-go. A quota of
- * 0 means that side is not granted, so it carries no pack; a negative one means
- * unlimited, as everywhere else here.
- */
 export function parseTobQuota(quotaBody: unknown, usageBody: unknown, now = Date.now()): QuotaSnapshot {
   const quota = isObject(quotaBody) && isObject(quotaBody.user_model_quota) ? quotaBody.user_model_quota : undefined
   const list = isObject(usageBody) && Array.isArray(usageBody.user_usage_list) ? usageBody.user_usage_list : []
-
-  let seatUsed = 0
-  let paygoUsed = 0
+  const seatCosts: (number | null)[] = []
+  const paygoCosts: (number | null)[] = []
   const models: TobUsageModel[] = []
   for (const entry of list) {
-    if (!isObject(entry)) continue
-    const inSeat = isObject(entry.in_seat_detail) ? entry.in_seat_detail : undefined
-    seatUsed += num(entry.seat_total_cost_currency) ?? costOf(inSeat?.chat_usage_details)
-    paygoUsed += num(entry.extra_total_cost_currency) ?? costOf(entry.model_usage_detail_list)
-    for (const source of [inSeat?.chat_usage_details, entry.model_usage_detail_list]) {
+    const row = isObject(entry) ? entry : undefined
+    const inSeat = isObject(row?.in_seat_detail) ? row.in_seat_detail : undefined
+    seatCosts.push(amount(row?.seat_total_cost_currency) ?? costOf(inSeat?.chat_usage_details))
+    paygoCosts.push(amount(row?.extra_total_cost_currency) ?? costOf(row?.model_usage_detail_list))
+    for (const source of [inSeat?.chat_usage_details, row?.model_usage_detail_list]) {
       if (!Array.isArray(source)) continue
       for (const model of source) {
         if (!isObject(model)) continue
-        const tokens = num(model.total_token_usage) ?? 0
-        const cost = num(model.total_cost_currency) ?? 0
-        if (tokens === 0 && cost === 0) continue
+        const tokens = amount(model.total_token_usage)
+        const cost = amount(model.total_cost_currency)
+        if ((tokens ?? 0) === 0 && (cost ?? 0) === 0) continue
         const name = typeof model.display_name === 'string' && model.display_name.trim() ? model.display_name.trim()
           : typeof model.config_name === 'string' ? model.config_name : '—'
         models.push({ name, tokens, cost })
       }
     }
   }
-  models.sort((a, b) => b.cost - a.cost)
+  models.sort((a, b) => (b.cost ?? -1) - (a.cost ?? -1))
 
   const packs: QuotaPack[] = []
-  const add = (name: string, limit: number | undefined, used: number): void => {
-    if (limit === undefined || limit === 0) return
-    const unlimited = limit < 0
-    packs.push({ name, limit: unlimited ? null : limit, used, remaining: unlimited ? null : Math.max(limit - used, 0) })
+  const add = (name: string, limit: number | undefined, costs: (number | null)[]): void => {
+    packs.push({ name, ...packAmounts(limit, costs.length ? completeSum(costs) : null) })
   }
-  add('席位额度', num(quota?.seat_pool_currency_quota), seatUsed)
-  add('超额（按量）', num(quota?.paygo_currency_quota), paygoUsed)
-
-  const unlimited = packs.some(pack => pack.limit === null)
+  add('席位额度', num(quota?.seat_pool_currency_quota), seatCosts)
+  add('超额（按量）', num(quota?.paygo_currency_quota), paygoCosts)
   return {
-    packs,
-    limit: unlimited ? null : packs.reduce((sum, pack) => sum + pack.limit!, 0),
-    used: packs.reduce((sum, pack) => sum + pack.used, 0),
-    remaining: unlimited ? null : packs.reduce((sum, pack) => sum + pack.remaining!, 0),
+    ...quotaTotals(packs),
+    // A zero-limit side is hidden unless it reports historical spend. It still
+    // contributes to the aggregate, since the grant cannot establish usage.
+    packs: packs.filter(p => (p.limit !== 0 && p.limitKnown) || p.used !== null && (p.limit !== 0 || p.used > 0)),
+    quotaSource: 'enterprise-console',
     dollars: false,
     fetchedAt: now,
     seat: 'enterprise',
@@ -163,8 +154,14 @@ export class TobConsole {
     return snapshot
   }
 
-  private pair(): Promise<[Json, Json]> {
-    return Promise.all([this.post(TOB_QUOTA_PATH, {}), this.post(TOB_USAGE_PATH, {})])
+  private async pair(): Promise<[Json, Json]> {
+    const [quota, usage] = await Promise.allSettled([this.post(TOB_QUOTA_PATH, {}), this.post(TOB_USAGE_PATH, {})])
+    // An expired session needs a new pair under the same refreshed identity.
+    for (const result of [quota, usage]) {
+      if (result.status === 'rejected' && result.reason instanceof TobSessionError) throw result.reason
+    }
+    if (quota.status === 'rejected' && usage.status === 'rejected') throw quota.reason
+    return [quota.status === 'fulfilled' ? quota.value : {}, usage.status === 'fulfilled' ? usage.value : {}]
   }
 
   private host(): string {
@@ -181,17 +178,16 @@ export class TobConsole {
         body: JSON.stringify({ Email: email, Password: password }),
         signal: AbortSignal.timeout(20_000),
       })
-    } catch (error) {
-      throw new Error(`Trae：无法连接企业控制台 ${host}（${error instanceof Error ? error.message : String(error)}）`)
+    } catch {
+      throw new QuotaHttpError('Trae：无法连接企业控制台', 0)
     }
     const cookie = sessionFrom(res)
     const body = await res.json().catch(() => undefined) as unknown
     const code = isObject(body) ? num(body.code) : undefined
-    if (!res.ok || (code !== undefined && code !== 0)) {
-      const message = isObject(body) && typeof body.message === 'string' ? body.message : `HTTP ${res.status}`
-      throw new Error(`Trae：企业控制台登录失败（${message}）。请检查邮箱与密码；SSO 登录的账号无法用这条路径。`)
+    if (!res.ok || !isObject(body) || (body.code !== undefined && code !== 0)) {
+      throw new QuotaHttpError(`Trae：企业控制台登录失败（HTTP ${res.status}）。请检查邮箱与密码；SSO 登录的账号无法用这条路径。`, res.status)
     }
-    if (!cookie) throw new Error('Trae：企业控制台登录成功但没有返回会话 cookie，接口可能已改。')
+    if (!cookie) throw new QuotaHttpError('Trae：企业控制台登录成功但没有返回会话 cookie，接口可能已改。', res.status)
     this.session = cookie
   }
 
@@ -205,16 +201,15 @@ export class TobConsole {
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(20_000),
       })
-    } catch (error) {
-      throw new Error(`Trae：无法连接企业控制台 ${host}（${error instanceof Error ? error.message : String(error)}）`)
+    } catch {
+      throw new QuotaHttpError('Trae：无法连接企业控制台', 0)
     }
     const answer = await res.json().catch(() => undefined) as unknown
-    if (!isObject(answer)) throw new Error(`Trae：企业控制台 ${path} 返回的不是 JSON（HTTP ${res.status}）`)
+    if (!isObject(answer)) throw new QuotaHttpError(`Trae：企业控制台返回的不是 JSON（HTTP ${res.status}）`, res.status)
     const code = num(answer.code)
-    if (code === NOT_LOGGED_IN) throw new TobSessionError()
-    if (code !== undefined && code !== 0) {
-      const message = typeof answer.message === 'string' ? answer.message : ''
-      throw new Error(`Trae：企业控制台 ${path} 拒绝了请求（${code}${message ? ` ${message}` : ''}）`)
+    if (code === NOT_LOGGED_IN) throw new TobSessionError(res.status)
+    if (!res.ok || (answer.code !== undefined && code !== 0)) {
+      throw new QuotaHttpError(`Trae：企业控制台拒绝了额度查询（HTTP ${res.status}）`, res.status)
     }
     return answer
   }
@@ -232,8 +227,8 @@ export class TobConsole {
   }
 }
 
-class TobSessionError extends Error {
-  constructor() { super('session expired') }
+class TobSessionError extends QuotaHttpError {
+  constructor(status: number) { super('企业控制台会话已过期', status) }
 }
 
 /** The session cookie out of a login answer's `set-cookie` headers. */

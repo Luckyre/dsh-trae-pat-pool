@@ -43,6 +43,33 @@ test('adapter tracks actual HTTP failover, leaves background calls alone, and cl
     assert.equal(usage.get('failed').phase,'failed')
   } finally {globalThis.fetch=original}
 })
+test('a delayed older model request cannot replace the latest billing conversation', async () => {
+  const usage = new mod.RequestUsage()
+  let resumeOld, notifyStarted
+  const started = new Promise(resolve => { notifyStarted = resolve })
+  const slowCatalog = new Promise(resolve => { resumeOld = resolve })
+  let first = true
+  const catalog = { ready: async () => {
+    if (first) { first = false; notifyStarted(); await slowCatalog }
+    return mod.BUILTIN_SNAPSHOT
+  } }
+  const adapter = new mod.TraeAdapter({ catalog, usage, identity, host: 'https://example.invalid',
+    auth: { get: async () => ({ token: 'fixture' }) }, readTimeoutMs: 0, emptyRetries: 0, loopGuardChars: 0, logger: { info() {}, warn() {} } })
+  const payloads = []
+  adapter.once = async function* (payload) {
+    payloads.push(JSON.parse(payload))
+    yield { event: 'output', data: { response: 'ok' } }
+  }
+  async function run(model) { for await (const chunk of adapter.stream(options('same-session', { model }))) {} }
+  const old = run('GLM-5.3')
+  await started
+  try { await run('GLM-5.2') } finally { resumeOld(); await old }
+  assert.notEqual(payloads[0].session_id, payloads[1].session_id)
+  assert.ok(payloads[0].session_id)
+  assert.equal(usage.get('same-session').conversation, payloads[0].session_id)
+  assert.equal(usage.get('same-session').model, 'GLM-5.2')
+})
+
 test('interleaved streams report partial refusal against actual seat and record failure',async()=>{
   const original=globalThis.fetch; const usage=new mod.RequestUsage();let cursor=0;let serving;const reports=[];let release
   const pool={active:()=>true,attempts:1,seats:()=>[{pat:'A',name:'Alpha'},{pat:'B',name:'Beta'}],prepare:async()=>{serving=cursor++===0?'A':'B';return{memberId:serving,session:{token:serving}}},reportFailure:async(code,message,id)=>reports.push(id??serving)}

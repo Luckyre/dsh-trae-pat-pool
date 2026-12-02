@@ -65,6 +65,7 @@ export interface AdapterOptions {
   observeSeatRequest?: (ref: string, session: TraeSession) => Promise<{ credentialVersion: string | null; identity: string | null; isCurrent(): Promise<boolean>; succeeded(): Promise<void>; failed(code: string): Promise<boolean> }>
   usage?: {
     start(session: string, requestId: string, model: string): void
+    bindConversation(session: string, requestId: string, conversation: string): void
     select(session: string, requestId: string, seatId: string, seatName: string, reasonCode?: string, credentialVersion?: string | null): void
     finish(session: string, requestId: string, phase: 'completed' | 'failed' | 'cancelled'): void
   }
@@ -612,7 +613,7 @@ export class TraeAdapter extends LlmAdapter {
     const upstream = { failed: false }
     let phase: 'completed' | 'failed' | 'cancelled' = 'cancelled'
     try {
-      yield* this.runStream(options, (memberId, reasonCode, credentialVersion, identity) => {
+      yield* this.runStream(options, requestId, (memberId, reasonCode, credentialVersion, identity) => {
         if (!mainLoop) return
         const seat = this.opts.pool?.seats().find(s => s.pat === memberId) ?? (!memberId ? this.opts.pool?.seats()[0] : undefined)
         const id = memberId || seat?.pat || this.opts.pool?.singleReference || ''
@@ -627,7 +628,7 @@ export class TraeAdapter extends LlmAdapter {
     }
   }
 
-  private async *runStream(options: GenerateOptions, onPick: (memberId: string, reasonCode?: string, credentialVersion?: string | null, identity?: string | null) => void, onFailure: () => void): AsyncIterable<StreamChunk> {
+  private async *runStream(options: GenerateOptions, requestId: string, onPick: (memberId: string, reasonCode?: string, credentialVersion?: string | null, identity?: string | null) => void, onFailure: () => void): AsyncIterable<StreamChunk> {
     const catalog = await this.catalog(options.signal)
     const route = catalog.find(options.model)
     if (!route) {
@@ -642,6 +643,7 @@ export class TraeAdapter extends LlmAdapter {
     // other side requests in the same session neither start nor end a turn.
     const mainLoop = options.sessionId !== undefined && options.purpose === undefined && (options.tools?.length ?? 0) > 0
     if (mainLoop) {
+      this.opts.usage?.bindConversation(String(options.sessionId), requestId, session)
       this.opts.onTurnStart?.(String(options.sessionId))
       this.noteVariant(String(options.sessionId), route, effort, session)
     }

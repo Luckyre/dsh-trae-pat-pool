@@ -669,20 +669,23 @@ test('quota: the IDE spelling (credits_*), unlimited, zero and expired packs', (
 
   const unlimited = parseQuota({ user_entitlement_pack_list: [
     { entitlement_base_info: { quota: { basic_usage_limit: -1 } }, usage: { basic_usage_amount: 3 } },
-    { entitlement_base_info: { quota: { basic_usage_limit: 10 } } },
+    { entitlement_base_info: { quota: { basic_usage_limit: 10 } }, usage: { basic_usage_amount: 0 } },
   ] }, NOW)
   assert.equal(unlimited.limit, null)
   assert.equal(unlimited.remaining, null)
   assert.equal(unlimited.used, 3)
 })
 
-test('quota: an answer it cannot read is passed through, a refusal is an error', () => {
-  // Packs listed, none with a known limit field.
-  const odd = parseQuota({ data: { user_entitlement_pack_list: [{ entitlement_base_info: { quota: { tokens: 5 } } }] } }, NOW)
-  assert.equal(odd.packs.length, 0)
-  assert.match(odd.raw, /tokens/)
-  // No pack list at all.
-  assert.match(parseQuota({ code: 0, data: {} }, NOW).raw, /"data"/)
+test('quota: unreadable responses have a fixed diagnostic and business errors hide upstream fields', () => {
+  const secret = 'UNRECOGNIZED_QUOTA_CANARY'
+  for (const body of [secret, { code: 0, data: { [secret]: 'value' } },
+    { data: { user_entitlement_pack_list: [{ entitlement_base_info: { quota: { [secret]: 5 } } }] } }]) {
+    const odd = parseQuota(body, NOW)
+    assert.deepEqual(odd.packs, [])
+    assert.equal(odd.raw, '无法识别额度数据格式')
+    assert.deepEqual([odd.limitKnown, odd.limit, odd.usageKnown, odd.used, odd.remaining], [false, null, false, null, null])
+    assert.ok(!JSON.stringify(odd).includes(secret))
+  }
   // A real empty account is not "unrecognised".
   assert.equal(parseQuota({ data: { user_entitlement_pack_list: [] } }, NOW).raw, undefined)
   // A free tier: the pack exists, its known limit reads 0 — a normal "no
@@ -692,7 +695,9 @@ test('quota: an answer it cannot read is passed through, a refusal is an error',
   ] } }, NOW)
   assert.equal(free.packs.length, 0)
   assert.equal(free.raw, undefined)
-  assert.throws(() => parseQuota({ code: 4001, message: 'app not found' }, NOW), /4001 app not found/)
+  for (const code of [4001, secret]) {
+    assert.throws(() => parseQuota({ code, message: secret }, NOW), { message: 'Trae 拒绝了额度查询' })
+  }
 })
 
 function stubFetch(handler) {
@@ -829,6 +834,8 @@ test('quota: an enterprise seat with only a free personal pack reads as a seat, 
       assert.equal(q.raw, undefined, 'the format is understood, there is just no quota in it')
       assert.equal(q.seat, 'enterprise')
       assert.equal(q.tenant, '100000001')
+      assert.deepEqual([q.limitKnown, q.limit, q.usageKnown, q.used, q.remaining], [false, null, false, null, null])
+      assert.equal(q.quotaSource, 'ide')
     } finally { restore() }
   })()
 })
@@ -840,7 +847,7 @@ test('quota fetch: no pay host → api.trae.cn; a rejected token is reported, ne
     ? Response.json({ code: 0, Data: { IsLogin: true } })
     : Response.json({ code: 1001, message: 'not able to authenticate you' }, { status: 401 }))
   try {
-    await assert.rejects(quota.get(), /https:\/\/api\.trae\.cn，HTTP 401，该地址不接受当前令牌）：1001 not able to authenticate you/)
+    await assert.rejects(quota.get(), { status: 401, message: 'Trae 额度查询失败（HTTP 401，该地址不接受当前令牌）' })
     assert.deepEqual(calls.slice(1).map(c => c.url), QUOTA_PATHS.map(p => `https://api.trae.cn${p}`))
     assert.deepEqual(options.auth.seen, [false], 'the PAT is not exchanged again over a pay-host 401')
   } finally { restore() }
@@ -853,8 +860,8 @@ test('quota fetch: a configured pay host skips CheckLogin; the informative failu
     : html404())
   try {
     await assert.rejects(quota.get(), (error) => {
-      assert.match(error.message, /4001 app not found/)
-      assert.doesNotMatch(error.message, /html/)
+      assert.equal(error.message, 'Trae 拒绝了额度查询')
+      assert.equal(error.status, 200)
       return true
     })
     assert.ok(calls.every(c => c.url.startsWith('https://fixed.example/')))
@@ -901,7 +908,10 @@ test('tob: the console answers become a seat pack and a paygo pack, biggest mode
   // The null aggregates mean the per-model costs have to be summed.
   assert.equal(Math.round(q.packs[0].used * 1e5) / 1e5, 29.53149)
   assert.equal(q.packs[0].limit, 200)
-  assert.equal(q.packs[1].used, 0)
+  assert.equal(q.packs[1].used, null, 'an empty detail list carries no explicit spend')
+  assert.equal(q.packs[1].usageKnown, false)
+  assert.equal(q.used, null)
+  assert.equal(q.remaining, null)
   assert.equal(q.packs[1].limit, 500)
   assert.equal(q.limit, 700)
   // Models with no usage at all are not worth a row.
@@ -911,6 +921,108 @@ test('tob: the console answers become a seat pack and a paygo pack, biggest mode
   const seatOnly = parseTobQuota({ user_model_quota: { seat_pool_currency_quota: 200, paygo_currency_quota: 0 } }, tobUsageBody, NOW)
   assert.equal(seatOnly.packs.length, 1)
   assert.deepEqual(parseTobQuota({}, {}, NOW).packs, [])
+})
+
+test('tob: missing, empty, malformed or partially priced personal usage never yields a zero or remaining balance', () => {
+  const quota = { user_model_quota: { seat_pool_currency_quota: 50, paygo_currency_quota: 0 } }
+  for (const usage of [{}, { user_usage_list: [] }, { user_usage_list: [null] }, { user_usage_list: [{}] },
+    { user_usage_list: [{ seat_total_cost_currency: -1 }] },
+    { user_usage_list: [{ seat_total_cost_currency: 5 }, {}] },
+    { user_usage_list: [{ in_seat_detail: { chat_usage_details: [{ total_cost_currency: 5 }, { total_token_usage: 9 }] } }] }]) {
+    const q = parseTobQuota(quota, usage, NOW)
+    for (const row of [q, q.packs[0]]) {
+      assert.deepEqual([row.limitKnown, row.limit, row.usageKnown, row.used, row.remaining], [true, 50, false, null, null])
+    }
+    if (q.models) assert.equal(q.models.find(m => m.tokens === 9)?.cost, null)
+    assert.equal(q.quotaSource, 'enterprise-console')
+  }
+})
+
+test('tob: explicit zero spend, unlimited and missing limits, and partially known totals stay distinct', () => {
+  const usage = { user_usage_list: [{ seat_total_cost_currency: '0', extra_total_cost_currency: 4 }] }
+  const tuple = r => [r.limitKnown, r.limit, r.usageKnown, r.used, r.remaining]
+  const parse = quota => parseTobQuota({ user_model_quota: quota }, usage, NOW)
+  const all = parse({ seat_pool_currency_quota: '20', paygo_currency_quota: -1 })
+  assert.deepEqual(tuple(all.packs[0]), [true, 20, true, 0, 20])
+  assert.deepEqual(tuple(all.packs[1]), [true, null, true, 4, null])
+  assert.deepEqual(tuple(all), [true, null, true, 4, null])
+  const partial = parse({ seat_pool_currency_quota: 20 })
+  assert.deepEqual(tuple(partial.packs[1]), [false, null, true, 4, null])
+  assert.deepEqual(tuple(partial), [false, null, true, 4, null])
+  const missing = parseTobQuota({}, {}, NOW)
+  assert.deepEqual(tuple(missing), [false, null, false, null, null])
+})
+
+test('quota fetch: only status and a fixed safe diagnostic leave failing readers', async () => {
+  const secret = 'SYNTHETIC_UPSTREAM_DETAIL'
+  const cases = [
+    [() => new Response(secret, { status: 403 }), 403],
+    [() => new Response(secret), 200],
+    [() => { throw new Error(secret) }, 0],
+  ]
+  for (const [reply, expectedStatus] of cases) {
+    const quota = new TraeQuota(quotaOptions({ payHost: 'https://fixed.example' }))
+    const { restore } = stubFetch(reply)
+    try {
+      await assert.rejects(quota.get(), e => e.status === expectedStatus && !e.message.includes(secret))
+    } finally { restore() }
+  }
+  for (const [reply, expectedStatus] of [...cases, [() => Response.json({ code: secret, message: secret }), 200],
+    [() => Response.json({ code: 0, message: secret }, { status: 500 }), 500]]) {
+    const console_ = new TobConsole({ host: 'https://console.example', userAgent: 'ua', readEmail: async () => 'a@example.invalid', readPassword: async () => 'synthetic' })
+    const { restore } = stubFetch(url => url.endsWith(TOB_LOGIN_PATH)
+      ? Response.json({ code: 0 }, { headers: { 'set-cookie': `${TOB_SESSION_COOKIE}=test` } }) : reply())
+    try {
+      await assert.rejects(console_.read(), e => e.status === expectedStatus && !e.message.includes(secret))
+    } finally { restore() }
+  }
+})
+
+test('quota fetch: failed personal read preserves the independently matched official source', async () => {
+  const official = { status: 'matched', userStandardLimit: 123 }
+  const tob = { async read() { throw new Error('SYNTHETIC_BASE_ERROR') } }
+  const options = quotaOptions({ tob, auth: { get: async () => ({ token: tobJwt() }) }, enterprise: async () => official })
+  const result = await new TraeQuota(options).forSeat('seat-1', true)
+  assert.deepEqual(result.enterpriseQuota, official)
+  assert.deepEqual([result.limitKnown, result.limit, result.usageKnown, result.used, result.remaining], [false, null, false, null, null])
+  assert.ok(!JSON.stringify(result).includes('SYNTHETIC_BASE_ERROR'))
+})
+
+test('quota fetch: credential rotation during lookup discards the finished seat row', async () => {
+  const options = quotaOptions({
+    seats: async () => [{ id: 'seat-1', name: 'a', token: tobJwt(), isCurrent: async () => false,
+      console: { read: async () => parseTobQuota(tobQuotaBody, tobUsageBody) } }],
+  })
+  for (const enterprise of [undefined, async () => ({ status: 'matched', basicLimit: 10 })]) {
+    await assert.rejects(new TraeQuota({ ...options, enterprise }).get(), { message: '席位凭据已更新，请刷新额度' })
+  }
+})
+
+test('tob: both explicit zero limits preserve the independent reported spend', () => {
+  const quota = { user_model_quota: { seat_pool_currency_quota: 0, paygo_currency_quota: 0 } }
+  const missing = parseTobQuota(quota, {}, NOW)
+  assert.equal(missing.limit, 0)
+  assert.equal(missing.used, null)
+  assert.equal(missing.remaining, null)
+  const reported = parseTobQuota(quota, { user_usage_list: [{ seat_total_cost_currency: 9, extra_total_cost_currency: 0 }] }, NOW)
+  assert.deepEqual([reported.limit, reported.used, reported.remaining], [0, 9, 0])
+})
+
+test('quota fetch: official status changes while personal results are cached and force refresh reaches both', async () => {
+  let personalReads = 0
+  const forced = []
+  const tob = { async read() { personalReads++; return parseTobQuota(tobQuotaBody, tobUsageBody) } }
+  const options = quotaOptions({ tob, auth: { get: async () => ({ token: tobJwt() }) }, enterprise: async (_, force) => {
+    forced.push(force)
+    return forced.length === 1 ? { status: 'unmatched' } : undefined
+  } })
+  const reader = new TraeQuota(options)
+  assert.deepEqual((await reader.get()).enterpriseQuota, { status: 'unmatched' })
+  assert.equal((await reader.get()).enterpriseQuota, undefined)
+  assert.equal(personalReads, 1)
+  await reader.get(true)
+  assert.equal(personalReads, 2)
+  assert.deepEqual(forced, [false, false, true])
 })
 
 test('tob: logs in for a session, re-logs in once when it expires', async () => {
@@ -951,6 +1063,20 @@ test('tob: logs in for a session, re-logs in once when it expires', async () => 
   assert.equal(await unset.read(NOW), undefined)
 })
 
+test('tob: a failed usage endpoint preserves the returned seat and paygo limits', async () => {
+  const reader = new TobConsole({ host: 'https://console.example', userAgent: 'ua', readEmail: async () => 'a@example.invalid', readPassword: async () => 'synthetic' })
+  const { restore } = stubFetch(url => {
+    if (url.endsWith(TOB_LOGIN_PATH)) return Response.json({ code: 0 }, { headers: { 'set-cookie': `${TOB_SESSION_COOKIE}=test` } })
+    return url.endsWith(TOB_QUOTA_PATH) ? Response.json(tobQuotaBody) : new Response('SYNTHETIC_USAGE_ERROR', { status: 503 })
+  })
+  try {
+    const q = await reader.read()
+    assert.deepEqual([q.limit, q.used, q.remaining], [700, null, null])
+    assert.deepEqual(q.packs.map(p => [p.limit, p.usageKnown]), [[200, false], [500, false]])
+    assert.ok(!JSON.stringify(q).includes('SYNTHETIC_USAGE_ERROR'))
+  } finally { restore() }
+})
+
 test('tob: a refused login says so, and says SSO cannot use this path', async () => {
   const console_ = new TobConsole({
     host: 'https://console.example', userAgent: 'ua',
@@ -958,7 +1084,7 @@ test('tob: a refused login says so, and says SSO cannot use this path', async ()
   })
   const { restore } = stubFetch(() => Response.json({ code: 2001, message: '邮箱或密码错误' }))
   try {
-    await assert.rejects(console_.read(NOW), /企业控制台登录失败（邮箱或密码错误）.*SSO/s)
+    await assert.rejects(console_.read(NOW), { status: 200, message: 'Trae：企业控制台登录失败（HTTP 200）。请检查邮箱与密码；SSO 登录的账号无法用这条路径。' })
   } finally { restore() }
 })
 

@@ -67,4 +67,26 @@
 
 ## 企业版额度口径
 
-企业版额度认控制台账号，不认 PAT。两个席位共用同一控制台账号会读到同一份数字；插件会比对 PAT 所属账号与控制台邮箱，不一致时提示，但不拦截（子账号或代管场景可能合法不同）。SSO-only 租户无法使用控制台额度路径；个人版额度走 IDE 接口，无需控制台账号。
+### 只用 PAT
+
+插件根据实际使用的 PAT 记录席位。企业账户只返回身份而没有用量时，界面显示额度未知。需要个人用量时，可为席位配置该成员的控制台登录。多个席位共用同一控制台账号，会看到同一份个人用量。只支持 SSO 的账号可以使用下面的官方查询。
+
+### 核对共享池与成员限额
+
+共享池与会话统计默认关闭。TRAE 旗舰版管理员可在 **企业配置 → 开放平台** 创建应用，为成员限额查询授予 `quota:read`。在 DSH 凭据库创建名为 `TRAE_ENTERPRISE_APP_SECRET` 的凭据，值填应用密钥。在上文插件的 `config` 下加入以下字段。租户 ID 填该应用所属企业的实际租户标识。
+
+```yaml
+enterpriseQuotaEnabled: true
+enterpriseTenantId: '<租户 ID>'
+enterpriseAppId: '<应用 ID>'
+enterpriseAppSecretEnv: TRAE_ENTERPRISE_APP_SECRET
+enterpriseSessionBilling: false
+```
+
+额度查询会核对席位的企业租户，用该席位的身份向官方服务确认成员 ID，再读取该成员的限额。开启池化后，成员的基础用量来自企业共享池，成员限额只约束这个人。多名成员的限额之和可能高于共享池。企业整体用量请在 **企业配置 → 用量管理** 查看。限额的单位随套餐显示为元或 Token，官方限额值 `0` 表示该维度无个人限额。
+
+这项集成使用公共企业控制台域名 `https://console.enterprise.trae.cn`。需要专属域名的租户请在其官方控制台查看数据。参见 [OpenAPI 套餐与域名](https://docs.trae.cn/enterprise_trae-cn-enterprise-api?lang=zh)、[应用鉴权](https://docs.trae.cn/enterprise_authentication?lang=zh)和[查询成员限额](https://docs.trae.cn/enterprise_query-usage-limits-for-members?lang=zh)。
+
+### 查询会话扣费来源
+
+需要此项明细时，再授予应用 `statistics:read` 并打开 `enterpriseSessionBilling`。当前会话有已完成且能匹配席位的请求后，可按需读取官方统计。`basic` 为基础、`pay_go` 为超额（含加量包）、`mixed` 为混合、`enterprise_builtin` 为企业内置模型。来源和调用次数按上游会话及成员统计。参见[官方会话明细](https://docs.trae.cn/enterprise_query-usage-details-by-session-id?lang=zh)。

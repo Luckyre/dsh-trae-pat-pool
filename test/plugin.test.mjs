@@ -132,7 +132,7 @@ test('apply serves the remaining quota on a login-gated Connection route', async
     assert.equal(cached.ok, true, 'within a minute the cached answer is served')
     const failed = await (await route.fetch(new Request('http://127.0.0.1/api/dsh-trae-pat-pool/quota?refresh=1'))).json()
     assert.equal(failed.ok, false)
-    assert.match(failed.error, /无法连接 https:\/\/pay\.example.*offline/)
+    assert.equal(failed.error, 'Trae：无法连接额度服务')
   } finally { globalThis.fetch = original }
 })
 

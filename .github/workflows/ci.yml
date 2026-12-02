@@ -2,15 +2,24 @@ name: CI
 
 on:
   push:
-    branches: [main]
   pull_request:
-    branches: [main]
+
+permissions:
+  contents: read
 
 jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Offline privacy checks
+        run: |
+          python3 -I test/release_audit_test.py
+          python3 -I tools/release-audit.py --history
 
       - name: Use Node 20
         uses: actions/setup-node@v4
@@ -52,3 +61,10 @@ jobs:
         # The zip test shells out to python3 for an independent check; on
         # runners where python is absent it is skipped rather than failing CI.
         run: npm test
+
+      - name: Pack once and verify release bytes
+        run: |
+          set -eu
+          file=$(npm pack --ignore-scripts --silent --pack-destination "$RUNNER_TEMP")
+          python3 -I tools/release-audit.py --tarball "$RUNNER_TEMP/$file"
+          sha256sum -- "$RUNNER_TEMP/$file"
