@@ -6,7 +6,7 @@
 
 > 界面示意（演示数据）。实际账号、状态和额度以已安装插件为准。
 
-当前版本：**v0.16.1**。
+当前版本：**v0.16.2**。
 
 ---
 
@@ -28,10 +28,10 @@
 
 ### 1. 安装插件
 
-从 [Releases](https://github.com/Luckyre/dsh-trae-pat-pool/releases) 下载 `dsh-trae-pat-pool-0.16.1.tgz`，然后执行：
+从 [Releases](https://github.com/Luckyre/dsh-trae-pat-pool/releases) 下载 `dsh-trae-pat-pool-0.16.2.tgz`，然后执行：
 
 ```sh
-dsh plugin --profile desktop add ./dsh-trae-pat-pool-0.16.1.tgz
+dsh plugin --profile desktop add ./dsh-trae-pat-pool-0.16.2.tgz
 ```
 
 也可以在 DSH 侧栏 **插件 → 添加插件** 选择该安装包。安装后重启 DSH。
@@ -73,7 +73,7 @@ dsh plugin --profile desktop remove dsh-trae-pat-pool
 ## 更多文档
 
 - [配置与号池模式](docs/CONFIGURATION.md)
-- [开发说明](docs/DEVELOPMENT.md)
+- [开发说明与发版后市场同步](docs/DEVELOPMENT.md#社区市场同步)
 - [路线图](docs/ROADMAP.md)
 - [已知限制](docs/KNOWN_LIMITS.md)
 - [方案 A 验证记录](docs/superpowers/specs/2026-11-28-pat-pool-ui-verification.md)

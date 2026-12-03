@@ -1,6 +1,8 @@
 node_modules/
+.pnpm-store/
 lib/testing.mjs
 *.tgz
+*.tgz.sha256
 .DS_Store
 
 # Local credentials and request captures
