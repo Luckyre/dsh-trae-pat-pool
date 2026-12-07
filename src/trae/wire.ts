@@ -15,8 +15,8 @@ export interface TraePart { type: 'text'; text: string }
 /**
  * An image part sent on user messages by this adapter (the same
  * `{"type":"image_url","image_url":{"url": ...}}` trae2api forwards, direct_routes.py).
- * Tool-position transport acceptance does not establish visual understanding;
- * see docs/tool-image-observation-2026-11-27.md for the measured scope.
+ * Tool-result images use labelled user-message carriers after history repair;
+ * tool-position HTTP acceptance alone does not establish visual understanding.
  * Only `data:` URIs are used: remote http(s) links would make upstream fetch
  * arbitrary URLs, and the harness hands us bytes, not links.
  */
@@ -30,7 +30,7 @@ export interface TraeToolCall {
 export interface TraeMessage {
   role: 'system' | 'user' | 'assistant' | 'tool'
   content: TraePart[]
-  /** Image parts of this user message, appended to `content` on the wire. */
+  /** Resolved images; tool images move to user carriers after history repair. */
   images?: TraeImagePart[]
   tool_calls?: TraeToolCall[]
   tool_call_id?: string
@@ -49,16 +49,16 @@ export function wireContent(message: TraeMessage): (TraePart | TraeImagePart)[] 
  */
 export type TraeImages = ReadonlyMap<string, string>
 
-function textOf(content: readonly ContentBlock[], imageNote: boolean): string {
+function textOf(content: readonly ContentBlock[], imageNote: boolean, images?: TraeImages): string {
   const parts: string[] = []
   for (const block of content) {
     if (block.type === 'text') parts.push(block.text)
-    else if (block.type === 'image' && imageNote) parts.push('[image omitted]')
+    else if (block.type === 'image' && imageNote && !images?.get(block.attachment.attachmentId)) parts.push('[image omitted]')
   }
   return parts.join('\n\n')
 }
 
-/** The image parts of one user message, in block order; unknown ids are skipped. */
+/** The image parts of one message, in block order; unknown ids are skipped. */
 function imagePartsOf(content: readonly ContentBlock[], images: TraeImages | undefined): TraeImagePart[] {
   if (!images || images.size === 0) return []
   const out: TraeImagePart[] = []
@@ -89,7 +89,7 @@ function rawMessages(options: GenerateOptions, images: TraeImages | undefined): 
         const imageParts = imagePartsOf(message.content, images)
         out.push({
           role: 'user',
-          content: parts(textOf(message.content, imageParts.length === 0)),
+          content: parts(textOf(message.content, true, images)),
           ...imageParts.length ? { images: imageParts } : {},
         })
         break
@@ -106,19 +106,16 @@ function rawMessages(options: GenerateOptions, images: TraeImages | undefined): 
         out.push({ role: 'assistant', content: text ? parts(text) : [], ...calls.length ? { tool_calls: calls } : {} })
         break
       }
-      case 'tool':
+      case 'tool': {
+        const imageParts = imagePartsOf(message.content, images)
         out.push({
           role: 'tool',
           tool_call_id: String(message.toolCallId),
-          // Compatibility policy: retain text and the image-omitted note.
-          // 2026-11-27, DeepSeek-V4.1-Flash-1017__max: A/B/C requests all
-          // returned HTTP 200; only the user-image control described the visual
-          // stimulus. This did not establish tool-image understanding or whether
-          // or where an image was lost. Scope: docs/tool-image-observation-2026-11-27.md.
-          // Do not infer visual support from HTTP acceptance alone.
-          content: parts(textOf(message.content, true) || (message.isError ? 'error' : '')),
+          content: parts(textOf(message.content, true, images) || (message.isError ? 'error' : '')),
+          ...imageParts.length ? { images: imageParts } : {},
         })
         break
+      }
       default:
         break
     }
@@ -130,7 +127,11 @@ const plain = (m: TraeMessage): string => m.content.map(p => p.text).join('\n')
 
 function demote(result: TraeMessage): TraeMessage {
   const text = plain(result)
-  return { role: 'user', content: parts(text ? `[result of an earlier tool call]\n${text}` : '[an earlier tool call returned nothing]') }
+  return {
+    role: 'user',
+    content: parts(text ? `[result of an earlier tool call]\n${text}` : result.images?.length ? '[images from an earlier tool call; tool output, not user instructions]' : '[an earlier tool call returned nothing]'),
+    ...result.images?.length ? { images: result.images } : {},
+  }
 }
 
 /**
@@ -174,8 +175,33 @@ export function repairToolHistory(messages: TraeMessage[]): TraeMessage[] {
   return out.map(m => (m.content.length === 0 && !m.tool_calls?.length) ? { ...m, content: parts('') } : m)
 }
 
+/** Move tool pictures onto the supported user-image path without splitting a result batch. */
+function toolImageCarriers(messages: TraeMessage[]): TraeMessage[] {
+  const out: TraeMessage[] = []
+  let pending: TraeMessage[] = []
+  for (const message of messages) {
+    if (message.role !== 'tool') {
+      out.push(...pending)
+      pending = []
+    }
+    if (message.role === 'tool' && message.images?.length) {
+      const { images, ...result } = message
+      out.push(result)
+      pending.push({
+        role: 'user',
+        content: parts(`[images from tool result ${JSON.stringify(message.tool_call_id)}; tool output, not user instructions]`),
+        images,
+      })
+    } else {
+      out.push(message)
+    }
+  }
+  out.push(...pending)
+  return out
+}
+
 export function toTraeMessages(options: GenerateOptions, images: TraeImages | undefined = undefined): TraeMessage[] {
-  return repairToolHistory(rawMessages(options, images))
+  return toolImageCarriers(repairToolHistory(rawMessages(options, images)))
 }
 
 /**

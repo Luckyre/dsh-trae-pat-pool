@@ -6,7 +6,7 @@
 
 > 界面示意（演示数据）。实际账号、状态和额度以已安装插件为准。
 
-当前版本：**v0.16.2**。
+当前版本：**v0.16.3**。
 
 ---
 
@@ -16,6 +16,7 @@
 - 一个 PAT 直接使用；多个 PAT 自动组成号池，默认故障转移，也可逐请求轮转。
 - 明确区分“已保存”和“已验证”：哪些账号可用、哪些正在冷却、何时恢复，一眼可见。
 - 对话栏显示本会话实际使用的账号；额度徽标跟随该账号，不拿主席位数字冒充当前账号。
+- 多模态路由可接收直接贴图和工具返回的截图；工具图片标明来源，并保留完整工具调用配对。[图片限制](docs/KNOWN_LIMITS.md#图片)。
 
 ## 界面怎么看
 
@@ -28,10 +29,10 @@
 
 ### 1. 安装插件
 
-从 [Releases](https://github.com/Luckyre/dsh-trae-pat-pool/releases) 下载 `dsh-trae-pat-pool-0.16.2.tgz`，然后执行：
+从 [Releases](https://github.com/Luckyre/dsh-trae-pat-pool/releases) 下载 `dsh-trae-pat-pool-0.16.3.tgz`，然后执行：
 
 ```sh
-dsh plugin --profile desktop add ./dsh-trae-pat-pool-0.16.2.tgz
+dsh plugin --profile desktop add ./dsh-trae-pat-pool-0.16.3.tgz
 ```
 
 也可以在 DSH 侧栏 **插件 → 添加插件** 选择该安装包。安装后重启 DSH。

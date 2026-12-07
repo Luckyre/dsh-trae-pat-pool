@@ -772,7 +772,7 @@ test('artifact: a stored zip with UTF-8 names that unzip accepts', async () => {
     if (error.code === 'ENOENT') return // no python here: the header checks above stand
     throw error
   }
-  assert.deepEqual(names.trim().split('\n'), ['报告-abc123/index.html', '报告-abc123/img/a.png'])
+  assert.deepEqual(names.trim().split(/\r?\n/), ['报告-abc123/index.html', '报告-abc123/img/a.png'])
 })
 
 test('artifact: references are the relative ones only', async () => {

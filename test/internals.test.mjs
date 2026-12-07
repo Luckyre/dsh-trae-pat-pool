@@ -381,7 +381,7 @@ test('message translation: system/user/assistant+tool-call/tool-result', () => {
   assert.equal(toolMsg.content[0].text, '/home')
 })
 
-test('message translation: images ride user messages as image_url parts, tool results keep placeholders', () => {
+test('message translation: user images and labelled tool-image carriers retain resolved bytes', () => {
   const options = {
     model: 'GLM-5.3',
     messages: [
@@ -411,14 +411,16 @@ test('message translation: images ride user messages as image_url parts, tool re
   // The wire shape merges images into the content array.
   const wire = wireContent(user)
   assert.deepEqual(wire.map(p => p.type), ['text', 'image_url'])
-  // Compatibility policy: even resolved tool-image bytes stay a note.
-  // This tests our serializer, not an upstream protocol or model capability.
   const toolMsg = resolved.find(m => m.role === 'tool')
   assert.equal(toolMsg.tool_call_id, 'c1')
   assert.equal(toolMsg.images, undefined)
-  assert.equal(toolMsg.content[0].text, 'result\n\n[image omitted]')
+  assert.equal(toolMsg.content[0].text, 'result')
   assert.deepEqual(wireContent(toolMsg).map(p => p.type), ['text'])
-  assert.ok(!JSON.stringify(resolved).includes('data:image/png;base64,REVG'))
+  const carrier = resolved.at(-1)
+  assert.equal(carrier.role, 'user')
+  assert.match(carrier.content[0].text, /tool result.*c1/)
+  assert.equal(carrier.images[0].image_url.url, 'data:image/png;base64,REVG')
+  assert.deepEqual(wireContent(carrier).map(p => p.type), ['text', 'image_url'])
   // Without a bytes map (text-only route / unreadable image): placeholders.
   const degraded = toTraeMessages(options)
   const degradedUser = degraded.find(m => m.role === 'user')
