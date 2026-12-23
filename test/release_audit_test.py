@@ -13,7 +13,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 AUDIT = ROOT / 'tools/release-audit.py'
 NAMES = ('package/package.json', 'package/README.md', 'package/CHANGELOG.md', 'package/LICENSE',
-         'package/icon.svg', 'package/cordis.patch.yml', 'package/lib/index.js', 'package/lib/client.js',
+         'package/icon.svg', 'package/cordis.patch.yml', 'package/lib/index.js', 'package/lib/client.js', 'package/lib/magpie.mjs',
          'package/docs/tool-image-observation-2026-11-27.md')
 CANARY = b'OnlyFor' + b'OfflineGate123456'
 
@@ -60,7 +60,7 @@ class Gates(unittest.TestCase):
                     member.size = len(data)
                     archive.addfile(member, io.BytesIO(data))
 
-    def test_exact_nine_files_and_safe_examples(self):
+    def test_exact_ten_files_and_safe_examples(self):
         self.tarball(b'pat: TRAE_PAT_2\npassword: TRAE_CONSOLE_PASSWORD\nAuthorization: Bearer ${TOKEN}\n')
         self.audit(True, '--tarball', 'release.tgz')
 

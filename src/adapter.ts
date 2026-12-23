@@ -26,31 +26,22 @@ import { EFFORT_NAMES, type TraeEffort, type TraeRoute } from './trae/catalog.ts
 import { BUILTIN_SNAPSHOT, type CatalogSnapshot, type TraeCatalog } from './trae/catalog-source.ts'
 import {
   approxTokens,
-  classify,
-  conversationUuid,
-  httpCode,
   LoopDetector,
   TextToolCallSniffer,
   toTraeMessages,
   toTraeTools,
-  traeEvents,
-  upstreamMessage,
   wireContent,
-  type TraeEvent,
   type TraeImages,
 } from './trae/wire.ts'
+import { classify, httpCode, TraeError, upstreamMessage } from './trae/errors.ts'
+import { traeEvents, type TraeEvent } from './trae/events.ts'
+import {
+  TRAE_CHAT_PATH, conversationUuid, effortFor, requestBody, traeHeaders, type TraeIdentity,
+} from './trae/protocol.ts'
 
-export const CHAT_PATH = '/api/ide/v2/llm_raw_chat'
-
-export interface TraeIdentity {
-  appId: string
-  ideFunction: string
-  ideVersion: string
-  ideVersionCode: string
-  clientVersion: string
-  originator: string
-  userAgent: string
-}
+export const CHAT_PATH = TRAE_CHAT_PATH
+export { effortFor, traeHeaders }
+export type { TraeIdentity }
 
 export interface AdapterOptions {
   displayName: string
@@ -158,6 +149,15 @@ export interface SessionTurn {
 
 const sleep = (ms: number): Promise<void> => new Promise(r => setTimeout(r, ms))
 
+/** Preserve the host's LlmError contract while the shared core throws TraeError. */
+function toLlmError(error: unknown): unknown {
+  if (!(error instanceof TraeError)) return error
+  return new LlmError(error.message, error.code, {
+    ...error.status !== undefined ? { status: error.status } : {},
+    cause: error,
+  })
+}
+
 type ImageBlock = Extract<ContentBlock, { type: 'image' }>
 
 /** Every image occurrence in the request, in message order (deduplicated by caller). */
@@ -193,65 +193,6 @@ const MAX_OUTPUT_TOKENS = 64_000
  * is derived, not stored, so a forgotten session still routes correctly.
  */
 const TRACKED_SESSIONS = 64
-
-/** The identity headers every Trae API call carries (chat and quota alike). */
-export function traeHeaders(id: TraeIdentity, token: string, accept: string): Record<string, string> {
-  return {
-    'content-type': 'application/json',
-    accept,
-    originator: id.originator,
-    'user-agent': id.userAgent,
-    'x-request-id': randomUUID(),
-    authorization: `Cloud-IDE-JWT ${token}`,
-    'x-app-id': id.appId,
-    'x-ide-function': id.ideFunction,
-    'x-ide-version': id.ideVersion,
-    'x-ide-version-code': id.ideVersionCode,
-    version: id.clientVersion,
-  }
-}
-
-/**
- * The thinking rungs in order, each with every spelling of it. The Trae client
- * knows five (`low / medium / high / extra_high / max`) and the catalog spells
- * the middle three `light|low / high / extra_high|xhigh`, so a level named in
- * the other source's vocabulary still lands on the same button.
- */
-const EFFORT_LADDER: readonly (readonly TraeEffort[])[] = [
-  ['light', 'low'],
-  ['medium'],
-  ['high'],
-  ['extra_high', 'xhigh'],
-  ['max'],
-]
-
-/** Which rung a requested level names, including the harness's own spellings. */
-const EFFORT_RUNGS: Record<string, number> = {
-  none: 0, minimal: 0, light: 0, low: 0,
-  medium: 1,
-  high: 2,
-  extra_high: 3, xhigh: 3,
-  max: 4, ultra: 4,
-}
-
-/**
- * The level to send for a requested one, or nothing.
- *
- * A level this model does not offer at that rung is **dropped**, so the turn
- * runs on upstream's own default. The alternative — rounding it to a rung the
- * model does offer — answers at a level the user did not ask for and says
- * nothing about it, which is worse than not offering the level at all: the
- * ladder no longer collapses `medium` onto `high` the way a three-rung table
- * had to.
- */
-export function effortFor(route: TraeRoute, requested: string | undefined): TraeEffort | undefined {
-  if (!requested || route.efforts.length === 0) return undefined
-  const lower = requested.toLowerCase()
-  if (route.efforts.includes(lower as TraeEffort)) return lower as TraeEffort
-  const rung = EFFORT_RUNGS[lower]
-  if (rung === undefined) return undefined
-  return EFFORT_LADDER[rung]!.find(name => route.efforts.includes(name))
-}
 
 function usageOf(data: Record<string, unknown>): TokenUsage {
   const n = (k: string): number => Number(data[k]) || 0
@@ -319,7 +260,7 @@ export class TraeAdapter extends LlmAdapter {
    * the model picker show the reason instead of a silently missing group.
    */
   override async listModels(provider: string): Promise<readonly LlmModelInfo[]> {
-    await this.opts.auth.get()
+    try { await this.opts.auth.get() } catch (error) { throw toLlmError(error) }
     const { routes } = await this.catalog()
     return routes.map(r => ({
       provider, id: r.id, name: r.id,
@@ -465,7 +406,7 @@ export class TraeAdapter extends LlmAdapter {
         try {
           session = pool && picked ? await pool.refresh(picked.memberId) : await this.opts.auth.get(true)
         } catch (error) {
-          const code = error instanceof LlmError ? error.code : 'TRANSPORT'
+          const code = error instanceof LlmError || error instanceof TraeError ? error.code : 'TRANSPORT'
           await accepted?.failed(code)
           throw error
         }
@@ -542,45 +483,6 @@ export class TraeAdapter extends LlmAdapter {
     return map
   }
 
-  /** The llm_raw_chat request body: one route, one thinking level, one upstream session. */
-  private requestBody(route: TraeRoute, effort: TraeEffort | undefined, session: string, messages: unknown[], tools: unknown[]): Record<string, unknown> {
-    const body: Record<string, unknown> = {
-      // The function upstream shelves this model under: `chat` for everything
-      // traecli's own catalog call returns, the pinned one for a model only an
-      // extra function listed (catalog-source.ts).
-      function: route.wireFunction ?? 'chat',
-      config_name: route.configName,
-      model_name: route.key,
-      user_input: '',
-      messages,
-      session_id: session,
-      conversation_id: session,
-      // `use_prompt_cache_pool` is what buys the shared prefix cache; traecli
-      // sends it on every turn, and without it each turn pays full prompt price.
-      metadata: { agent_type: 'chat', use_prompt_cache_pool: true },
-      tools,
-      mode_type: 0,
-      access_type: 4,
-    }
-    if (route.maxMarker) {
-      // Max without a catalog `max_key`: the standard key stays, so the turn
-      // needs the IDE's marker plus the window it wants to reach 1M. With a
-      // `max_key`, `model_name` is already the `__max` key and traecli sends
-      // neither field — matched here, so the two clients stay distinguishable
-      // only by what they genuinely differ on.
-      body.model_auto_selection = { strategy: 'max' }
-      body.context_window_size = route.contextWindow
-    }
-    if (effort) {
-      // Sent where both first-party clients put it (IDE: custom_model; traecli: top level).
-      body.custom_model = {
-        config_name: route.configName, model_name: route.key, is_preset: true, use_remote_service: true, reasoning_effort: effort,
-      }
-      body.reasoning_effort_level = effort
-    }
-    return body
-  }
-
   /**
    * One tool-less completion, collected rather than streamed — for side
    * requests such as next-step choices. Runs on the route's lowest
@@ -594,12 +496,17 @@ export class TraeAdapter extends LlmAdapter {
       { role: 'system', content: [{ type: 'text', text: system }] },
       { role: 'user', content: [{ type: 'text', text: user }] },
     ]
-    const payload = JSON.stringify(this.requestBody(route, route.efforts[0], randomUUID(), messages, []))
+    const payload = JSON.stringify(requestBody(route, route.efforts[0], randomUUID(), messages, []))
     let text = ''
     let error: Record<string, unknown> | undefined
-    for await (const ev of this.once(payload, signal)) {
-      if (ev.event === 'output' && typeof ev.data.response === 'string') text += ev.data.response
-      else if (ev.event === 'error' || ev.event === 'biz_error') error ??= ev.data
+    try {
+      for await (const ev of this.once(payload, signal)) {
+        if (ev.event === 'output' && typeof ev.data.response === 'string') text += ev.data.response
+        else if (ev.event === 'error' || ev.event === 'biz_error') error ??= ev.data
+      }
+    } catch (err) {
+      if (signal.aborted) throw err
+      throw toLlmError(err)
     }
     if (!text && error) throw new LlmError(`Trae：${upstreamMessage(error)}`, classify(error).code)
     return text
@@ -622,7 +529,7 @@ export class TraeAdapter extends LlmAdapter {
       phase = options.signal?.aborted ? 'cancelled' : upstream.failed ? 'failed' : 'completed'
     } catch (error) {
       phase = options.signal?.aborted ? 'cancelled' : 'failed'
-      throw error
+      throw toLlmError(error)
     } finally {
       if (mainLoop) this.opts.usage?.finish(sessionId, requestId, phase)
     }
@@ -657,7 +564,7 @@ export class TraeAdapter extends LlmAdapter {
       ...m.tool_calls?.length ? { tool_calls: m.tool_calls } : {},
       ...m.tool_call_id ? { tool_call_id: m.tool_call_id } : {},
     }))
-    const payload = JSON.stringify(this.requestBody(route, effort, session, messages, toTraeTools(options.tools)))
+    const payload = JSON.stringify(requestBody(route, effort, session, messages, toTraeTools(options.tools)))
     const schemas = new Map((options.tools ?? []).map(t => [t.name, t.parameters ?? {}]))
 
     // Our own controller so the guards can cut the upstream stream.
@@ -794,7 +701,7 @@ export class TraeAdapter extends LlmAdapter {
             // undici throws `TypeError: terminated` when the stream is reset
             // mid-answer, and an unwrapped one reaches the host as `UNKNOWN`,
             // which it will not retry.
-            if (err instanceof LlmError) throw err
+            if (err instanceof LlmError || err instanceof TraeError) throw toLlmError(err)
             throw new LlmError(`Trae：读取上游流失败（${err instanceof Error ? err.message : String(err)}）`, 'TRANSPORT', { cause: err })
           }
         } finally {

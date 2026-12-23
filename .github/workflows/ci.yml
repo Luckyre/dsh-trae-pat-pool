@@ -56,11 +56,16 @@ jobs:
         run: |
           grep -q "SETTINGS_NS = 'trae-pat-pool'" lib/client.js
           grep -q 'SETTINGS_NAMESPACE = "trae-pat-pool"' lib/index.js
+          test -s lib/magpie.mjs
+          if grep -q '@deepseek-ai/' lib/magpie.mjs; then echo 'Magpie bundle must not import DSH packages'; exit 1; fi
 
       - name: Tests
         # The zip test shells out to python3 for an independent check; on
         # runners where python is absent it is skipped rather than failing CI.
         run: npm test
+
+      - name: Built artifacts match sources
+        run: git diff --exit-code -- lib/index.js lib/client.js lib/magpie.mjs
 
       - name: Pack once and verify release bytes
         run: |

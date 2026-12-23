@@ -3,11 +3,15 @@
  * (trae2api/direct.py, direct_routes.py, text_tool_calls.py).
  */
 
-import { createHash, randomUUID } from 'node:crypto'
-import {
-  CONTEXT_WINDOW_EXCEEDED_CODE, QUOTA_EXCEEDED_CODE, isContextWindowExceededError, isQuotaExceededError,
-} from '@deepseek-ai/dsh-llm'
+import { randomUUID } from 'node:crypto'
 import type { ContentBlock, GenerateOptions, RequestMessage, ToolSchema } from '@deepseek-ai/dsh-llm'
+import { normalizeToolSchema } from './schema.ts'
+
+export { sessionUuid, conversationUuid } from './protocol.ts'
+export { traeEvents, type TraeEvent } from './events.ts'
+export {
+  CONTEXT_WINDOW_EXCEEDED_CODE, QUOTA_EXCEEDED_CODE, classify, httpCode, isContextWindowExceededError, isQuotaExceededError, upstreamMessage, TraeError,
+} from './errors.ts'
 
 // ----------------------------------------------------------------- request
 
@@ -204,77 +208,7 @@ export function toTraeMessages(options: GenerateOptions, images: TraeImages | un
   return toolImageCarriers(repairToolHistory(rawMessages(options, images)))
 }
 
-/**
- * Keywords whose value is itself a schema (or a list of them), so a draft-3
- * `required` can hide arbitrarily deep.
- */
-const SCHEMA_CHILDREN = ['items', 'additionalProperties', 'not', 'if', 'then', 'else', 'contains', 'propertyNames'] as const
-const SCHEMA_LISTS = ['anyOf', 'oneOf', 'allOf', 'prefixItems'] as const
-const SCHEMA_MAPS = ['properties', 'patternProperties', '$defs', 'definitions'] as const
-
-function isSchemaObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-/**
- * Rewrite a tool's JSON Schema from draft-3 to draft-4 `required`.
- *
- * Draft-3 marks a property required *inside* the property (`{"type":"string",
- * "required":true}`); draft-4 onwards moved it to a string array on the parent
- * (`{"required":["x"]}`). Upstream validates per backend: the Zhipu models let
- * the draft-3 form through, while the DeepSeek ones validate strictly and
- * answer `4027 … tools.N.function.parameters/properties/X/required: invalid
- * JSON Schema`. `tools` is validated as a batch, so one offending property
- * fails every tool in the turn — the symptom is "any turn carrying tools dies
- * with 400".
- *
- * Local only, and idempotent: a schema that is already draft-4 comes back
- * unchanged, and a property genuinely *named* `required` (which lives under
- * `properties`, not as a sibling flag) is left alone. The input is never
- * mutated.
- */
-export function normalizeToolSchema(schema: unknown): unknown {
-  if (Array.isArray(schema)) return schema.map(normalizeToolSchema)
-  if (!isSchemaObject(schema)) return schema
-
-  const out: Record<string, unknown> = { ...schema }
-  // Names this node's own `properties` children declare draft-3 style.
-  const promoted: string[] = []
-
-  for (const key of SCHEMA_MAPS) {
-    const map = out[key]
-    if (!isSchemaObject(map)) continue
-    const next: Record<string, unknown> = {}
-    for (const [name, child] of Object.entries(map)) {
-      if (isSchemaObject(child) && 'required' in child && typeof child.required === 'boolean') {
-        const { required, ...rest } = child
-        if (required && key === 'properties') promoted.push(name)
-        next[name] = normalizeToolSchema(rest)
-        continue
-      }
-      next[name] = normalizeToolSchema(child)
-    }
-    out[key] = next
-  }
-  for (const key of SCHEMA_CHILDREN) {
-    if (key in out) out[key] = normalizeToolSchema(out[key])
-  }
-  for (const key of SCHEMA_LISTS) {
-    if (Array.isArray(out[key])) out[key] = (out[key] as unknown[]).map(normalizeToolSchema)
-  }
-
-  if (promoted.length > 0) {
-    const existing = Array.isArray(out.required) ? out.required.filter(n => typeof n === 'string') as string[] : []
-    out.required = [...new Set([...existing, ...promoted])]
-  } else if (typeof out.required === 'boolean') {
-    // A draft-3 flag on a node that is not under `properties` (so no parent can
-    // own it) says nothing draft-4 can express: drop it rather than send a
-    // shape the strict backend rejects.
-    delete out.required
-  }
-  return out
-}
-
+export { normalizeToolSchema } from './schema.ts'
 /** The same, for every tool in a request. */
 export function normalizeToolSchemas(tools: readonly ToolSchema[] | undefined): readonly ToolSchema[] {
   return (tools ?? []).map(t => ({ ...t, parameters: normalizeToolSchema(t.parameters ?? {}) as ToolSchema['parameters'] }))
@@ -286,160 +220,6 @@ export function toTraeTools(tools: readonly ToolSchema[] | undefined): unknown[]
     type: 'function',
     function: { name: t.name, description: t.description, parameters: JSON.stringify(t.parameters ?? {}) },
   }))
-}
-
-const SESSION_NAMESPACE = '1b9a4f0e-6c2d-5e73-9a41-0d8b3f7c2a56'
-
-/** Upstream's session_id is a UUID: reuse the harness's own, hashing it when it is not one. */
-export function sessionUuid(sessionId: string | undefined): string {
-  if (!sessionId) return randomUUID()
-  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sessionId)) return sessionId.toLowerCase()
-  const hex = createHash('sha1').update(SESSION_NAMESPACE).update(sessionId).digest('hex').slice(0, 32).split('')
-  hex[12] = '5'
-  hex[16] = ((parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16)
-  const h = hex.join('')
-  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`
-}
-
-/**
- * Upstream conversation id for one harness session on one model variant at one
- * thinking level.
- *
- * `conversation_id` is where upstream keeps a chat's server-side state — the
- * shared prefix cache `use_prompt_cache_pool` buys among it — and that state is
- * bound to the model the conversation started on: a turn that changes
- * `model_name` or `reasoning_effort` under the same id is answered as if it had
- * not, so the picker looks ignored. Each (session, model key, level) therefore
- * gets its own upstream conversation, and switching back to a level this
- * session already used lands on its own conversation again, cache included.
- */
-export function conversationUuid(sessionId: string | undefined, modelKey: string, effort: string | undefined): string {
-  if (!sessionId) return randomUUID()
-  return sessionUuid(`${sessionId}\u0000${modelKey}\u0000${effort ?? ''}`)
-}
-
-// ----------------------------------------------------------------- response
-
-export interface TraeEvent { event: string; data: Record<string, unknown> }
-
-/** Decode Trae's private SSE (`event:` / `data:` lines). */
-export async function* traeEvents(body: ReadableStream<Uint8Array>): AsyncIterable<TraeEvent> {
-  const decoder = new TextDecoder()
-  const reader = body.getReader()
-  let buffer = ''
-  let event: string | undefined
-  const take = (line: string): TraeEvent | undefined => {
-    line = line.replace(/\r$/, '')
-    if (line.startsWith('event:')) { event = line.slice(6).trim(); return undefined }
-    if (!line.startsWith('data:')) return undefined
-    const payload = line.slice(5).trim()
-    if (!payload || payload === '[DONE]') return undefined
-    try {
-      const parsed = JSON.parse(payload) as unknown
-      const data = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
-        ? parsed as Record<string, unknown> : { value: parsed }
-      return { event: event ?? 'message', data }
-    } catch { return undefined }
-  }
-  try {
-    for (;;) {
-      const { value, done } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
-      let nl: number
-      while ((nl = buffer.indexOf('\n')) >= 0) {
-        const ev = take(buffer.slice(0, nl))
-        buffer = buffer.slice(nl + 1)
-        if (ev) yield ev
-      }
-    }
-    buffer += decoder.decode()
-    if (buffer) { const ev = take(buffer); if (ev) yield ev }
-  } finally {
-    reader.releaseLock()
-  }
-}
-
-// ----------------------------------------------------------------- errors
-
-const RATE_LIMIT = ['rate limit', 'rate-limit', 'rate limited', 'too many requests']
-const OVERLOADED = ['unavailable', 'all models failed', 'try again']
-const TIMED_OUT = ['timeout', 'timed out', 'deadline exceeded']
-const PROVIDER_STATUS = /status[ _]?code[:=]\s*(\d{3})/
-
-/**
- * The host's code for an HTTP failure on a Trae endpoint. The codes dsh-llm
- * retries (`RATE_LIMIT / SERVER / TIMEOUT / TRANSPORT`) and the one
- * dsh-compaction-basic keys off (`CONTEXT_WINDOW_EXCEEDED`) only reach it if
- * the adapter names them, and upstream states an over-long request as a 400
- * with the reason in its body rather than as a status of its own.
- */
-export function httpCode(status: number, detail: string): string {
-  if (status === 401 || status === 403) return 'AUTH'
-  const reason = `${status} ${detail}`
-  if (isContextWindowExceededError(reason)) return CONTEXT_WINDOW_EXCEEDED_CODE
-  if (isQuotaExceededError(reason)) return QUOTA_EXCEEDED_CODE
-  if (status === 429) return 'RATE_LIMIT'
-  if (status === 408 || status === 504) return 'TIMEOUT'
-  if (status >= 500) return 'SERVER'
-  return 'PROVIDER_HTTP_ERROR'
-}
-
-/** The most useful line out of an upstream error blob. */
-export function upstreamMessage(data: Record<string, unknown>): string {
-  let detail = ''
-  for (const key of ['message', 'error']) {
-    const v = data[key]
-    if (typeof v === 'string' && v.trim()) { detail = v.trim(); break }
-  }
-  if (!detail) detail = JSON.stringify(data)
-  const chain = data.model_call_chain
-  if (Array.isArray(chain)) {
-    const first = chain.find(l => l && typeof l === 'object' && (l as Record<string, unknown>).error) as Record<string, unknown> | undefined
-    if (first) detail = `${detail}: ${String(first.error).trim()}`
-  }
-  if (Number(data.code) === 4023) detail += '（上游不认识这个模型名：该模型多半已经下线，或者插件的模型目录和 x-ide-version-code 不同代。对照 ~/.trae/cli/models_cache.json 里现在还在的模型）'
-  return detail.replace(/\n/g, ' ').slice(0, 400)
-}
-
-/**
- * Map an upstream error to an LlmError code; also says whether a retry may help.
- *
- * The codes are the host's own vocabulary, not descriptive names: dsh-llm
- * retries only `EMPTY_RESPONSE / RATE_LIMIT / SERVER / TIMEOUT / TRANSPORT`,
- * and dsh-compaction-basic compacts only on `CONTEXT_WINDOW_EXCEEDED`. A
- * `PROVIDER_*` code reads fine in a log and makes both of them sit the failure
- * out, so a transient upstream fault would reach the user untried.
- *
- * `retryable` is this plugin's own in-turn loop (a 3003 or an empty answer
- * costs one more POST and usually lands), which is why a quota or an
- * over-long request is false here even though the host has its own answer for
- * them.
- */
-export function classify(data: Record<string, unknown>): { code: string; retryable: boolean } {
-  const detail = upstreamMessage(data)
-  const reason = detail.toLowerCase()
-  const code = Number(data.code) || 0
-  // Both before the status and marker checks: upstream delivers either one as
-  // prose, sometimes with a 400 quoted inside, and the host's answer to them
-  // (compact, or stop and say the balance is gone) beats any retry.
-  const joined = `${code || ''} ${String(data.type ?? '')} ${detail}`
-  if (isContextWindowExceededError(joined)) return { code: CONTEXT_WINDOW_EXCEEDED_CODE, retryable: false }
-  if (isQuotaExceededError(joined)) return { code: QUOTA_EXCEEDED_CODE, retryable: false }
-  const m = PROVIDER_STATUS.exec(reason)
-  const status = m ? Number(m[1]) : undefined
-  if (status !== undefined && status >= 400 && status <= 599) {
-    if (status === 429) return { code: 'RATE_LIMIT', retryable: true }
-    if (status === 408 || status === 504) return { code: 'TIMEOUT', retryable: true }
-    if (status < 500) return { code: 'INVALID_REQUEST', retryable: false }
-    return { code: 'SERVER', retryable: true }
-  }
-  if (RATE_LIMIT.some(x => reason.includes(x))) return { code: 'RATE_LIMIT', retryable: true }
-  if (TIMED_OUT.some(x => reason.includes(x))) return { code: 'TIMEOUT', retryable: true }
-  if (code === 3003 || OVERLOADED.some(x => reason.includes(x))) return { code: 'SERVER', retryable: true }
-  if (code === 4023) return { code: 'MODEL_NOT_FOUND', retryable: false }
-  if (code === 4001) return { code: 'INVALID_REQUEST', retryable: false }
-  return { code: 'PROVIDER_ERROR', retryable: false }
 }
 
 // ----------------------------------------------------------------- guards

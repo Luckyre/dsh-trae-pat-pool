@@ -2,6 +2,28 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.17.0] - 2026-12-23
+
+### Added
+
+- 同一个包、同一个 Git 地址支持 DeepSeek Harness 与 Magpie 双入口：DSH 继续使用 `main` 的 `lib/index.js` 和多 PAT 号池；Magpie 通过 `exports["./server"]` 加载独立构建的 `lib/magpie.mjs`，无需安装 DSH 运行时依赖。
+- Magpie Provider `Trae Enterprise (PAT)`：每个账号一个原生登录，独立闭包持有 JWT、目录与失败状态；同账号只刷新重试一次，不跨账号故障转移，不重放已有输出。
+- Magpie OpenAI 兼容 `/chat/completions` 流式与非流式转换：文本、推理、工具调用与参数分片、usage、finish reason、取消传播；首包前错误返回非 2xx，已输出后错误发送结构化错误分片并终止。
+- Magpie 模型目录由当前 PAT 的真实上游目录刷新，失败保留既有目录；推理档位映射真实 effort，Max 使用目录中的显式模型或上游 Max 标记。
+- 会话绑定宿主、账号稳定指纹、Magpie `sessionID`、实际 route key 与推理档位；缺失或空白 `sessionID` 使用本轮临时会话，DSH 与 Magpie 不共用上游会话。
+- `auth.usage` 只展示真实额度数据：普通席位按已知字段映射，未知值省略而非写 0；企业席位在无真实企业额度来源时明确返回错误与空窗口，不把公开个人免费包当企业额度。
+
+### Changed
+
+- 抽出无宿主依赖的共享 Trae 认证、目录、请求体、错误、事件解码与工具 schema 核心；DSH 适配器在边界把共享错误映射回 `LlmError`，保留错误码、状态与原因。
+- 版本统一为 `0.17.0`，`build:dsh` 与 `build:magpie` 分开构建且三个 `lib` 产物继续纳入 Git 与 npm 包；CI 检查产物与源码一致，并拒绝 Magpie 产物中的 `@deepseek-ai/` 运行时依赖。
+- README 分列 DSH 与 Magpie 的安装、PAT 登录、模型选择、额度与限制说明。
+
+### Tests and compatibility
+
+- 新增共享核心、Magpie 协议、钩子集成、双账号及跨宿主会话隔离测试，并保留原有 DSH 回归与发行包文件/隐私审计。
+- 验证范围为自动化、双入口构建与无 DSH 依赖的隔离加载；未提供真实 PAT，真实 Trae 上游的 Magpie 对话、企业额度与真实账号安装链路待验收。
+
 ## [0.16.3] - 2026-12-07
 
 - 修复 `read_image` / 截图等工具结果中的已解析图片仍被替换成 `[image omitted]`：图片经标明工具调用来源的 user 消息发送，保留原工具正文。

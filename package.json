@@ -1,18 +1,20 @@
 {
   "name": "dsh-trae-pat-pool",
-  "version": "0.16.3",
-  "description": "DeepSeek Harness plugin: use Trae enterprise models with a multi-PAT seat pool (failover/rotate) and per-seat quota.",
+  "version": "0.17.0",
+  "description": "Trae enterprise models for DeepSeek Harness (multi-PAT seat pool and per-seat quota) and Magpie (one native account per PAT).",
   "type": "module",
   "icon": "icon.svg",
   "main": "lib/index.js",
   "exports": {
     ".": "./lib/index.js",
+    "./server": "./lib/magpie.mjs",
     "./client": "./lib/client.js",
     "./package.json": "./package.json"
   },
   "files": [
     "lib/index.js",
     "lib/client.js",
+    "lib/magpie.mjs",
     "cordis.patch.yml",
     "icon.svg",
     "README.md",
@@ -25,6 +27,7 @@
     "deepseek-harness",
     "trae",
     "trae-pat-pool",
+    "magpie",
     "llm-adapter"
   ],
   "dsh": {
@@ -45,9 +48,11 @@
     }
   },
   "scripts": {
-    "build": "esbuild src/index.ts --bundle --platform=node --format=esm --target=node20 --outfile=lib/index.js --external:@deepseek-ai/cordis --external:@deepseek-ai/dsh-llm --external:@deepseek-ai/schemastery && node -e \"require('fs').copyFileSync('client/client.js','lib/client.js')\"",
+    "build": "npm run build:dsh && npm run build:magpie",
+    "build:dsh": "esbuild src/index.ts --bundle --platform=node --format=esm --target=node20 --outfile=lib/index.js --external:@deepseek-ai/cordis --external:@deepseek-ai/dsh-llm --external:@deepseek-ai/schemastery && node -e \"require('fs').copyFileSync('client/client.js','lib/client.js')\"",
+    "build:magpie": "esbuild src/magpie/index.ts --bundle --platform=node --format=esm --target=node20 --outfile=lib/magpie.mjs --log-level=warning",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test test/internals.test.mjs test/pool.test.mjs test/pool-plugin.test.mjs test/plugin.test.mjs test/client.test.mjs test/share.test.mjs test/request-usage.test.mjs test/pool-ui.test.mjs test/enterprise-quota.test.mjs test/session-billing.test.mjs test/market-sync.test.mjs test/tool-images.test.mjs",
+    "test": "node --test test/internals.test.mjs test/pool.test.mjs test/pool-plugin.test.mjs test/plugin.test.mjs test/client.test.mjs test/share.test.mjs test/request-usage.test.mjs test/pool-ui.test.mjs test/enterprise-quota.test.mjs test/session-billing.test.mjs test/market-sync.test.mjs test/tool-images.test.mjs test/shared-core.test.mjs test/magpie-protocol.test.mjs test/magpie-entry.test.mjs test/magpie-isolation.test.mjs",
     "market:sync": "node tools/sync-market.mjs",
     "build:test": "esbuild test/_internals.ts --bundle --platform=node --format=esm --target=node20 --outfile=lib/testing.mjs --external:@deepseek-ai/dsh-llm"
   },

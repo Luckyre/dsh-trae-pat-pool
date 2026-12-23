@@ -13,10 +13,10 @@
  */
 
 import { createHash } from 'node:crypto'
-import { LlmError } from '@deepseek-ai/dsh-llm'
-import { httpCode } from './wire.ts'
+import { TraeError, httpCode } from './errors.ts'
+import { TRAE_HOST } from './protocol.ts'
 
-export const TRAE_HOST = 'https://api.enterprise.trae.cn'
+export { TRAE_HOST }
 export const EXCHANGE_PATH = '/cloudide/api/v3/trae/oauth/ExchangeToken'
 /** OAuth client id traecli's PAT login sends. */
 export const CLI_CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann'
@@ -115,6 +115,8 @@ export interface TraeAuthOptions {
   userAgent: string
   /** Current PAT (or a ready JWT) from the credential store; undefined when not configured. */
   readSecret: () => Promise<string | undefined>
+  /** Injected transport for tests and account-scoped hosts. */
+  fetchImpl?: typeof fetch
 }
 
 /**
@@ -150,7 +152,7 @@ export class TraeAuth {
   async get(force = false): Promise<TraeSession> {
     const secret = (await this.opts.readSecret())?.trim()
     if (!secret) {
-      throw new LlmError(
+      throw new TraeError(
         'Trae：还没有填写个人访问令牌（PAT）。请到 设置 → 模型 → Trae 里填写。',
         'MISSING_CREDENTIAL',
       )
@@ -175,13 +177,13 @@ export class TraeAuth {
     if (/^eyJ[\w-]+\.[\w-]+\.[\w-]+$/.test(secret)) {
       const session = sessionFromToken(secret)
       if (session.expiresAt <= Date.now()) {
-        throw new LlmError('Trae：填写的是一个已过期的 JWT。请改填企业版控制台生成的个人访问令牌（PAT）。', 'AUTH')
+        throw new TraeError('Trae：填写的是一个已过期的 JWT。请改填企业版控制台生成的个人访问令牌（PAT）。', 'AUTH')
       }
       return session
     }
     let res: Response
     try {
-      res = await fetch(`${this.opts.host}${EXCHANGE_PATH}`, {
+      res = await (this.opts.fetchImpl ?? fetch)(`${this.opts.host}${EXCHANGE_PATH}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'application/json', 'user-agent': this.opts.userAgent },
         body: JSON.stringify({ RefreshToken: secret, ClientID: this.opts.clientId }),
@@ -191,7 +193,9 @@ export class TraeAuth {
       // `TRANSPORT`, not a provider-shaped code: this is the host's own
       // retryable set, and a PAT exchange that could not connect is worth
       // another attempt before the turn fails.
-      throw new LlmError(`Trae：无法连接 ${this.opts.host}（${error instanceof Error ? error.message : String(error)}）`, 'TRANSPORT', { cause: error })
+      // Never surface transport internals: a malformed endpoint or a fetch
+      // implementation may echo the request that carried RefreshToken.
+      throw new TraeError('Trae：无法连接认证服务，请稍后重试。', 'TRANSPORT', { cause: error })
     }
     const text = await res.text()
     let body: unknown
@@ -200,8 +204,8 @@ export class TraeAuth {
     if (!res.ok || !found.token) {
       const detail = found.error ?? text.slice(0, 300)
       const auth = res.status === 401 || res.status === 403 || /token|auth|expire|invalid|unauthor/i.test(detail)
-      throw new LlmError(
-        `Trae：个人访问令牌兑换失败（HTTP ${res.status}）${detail ? `：${detail}` : ''}。请确认 PAT 正确且未过期。`,
+      throw new TraeError(
+        `Trae：个人访问令牌兑换失败（HTTP ${res.status}）。请确认 PAT 正确且未过期。`,
         auth ? 'AUTH' : httpCode(res.status, detail),
         { status: res.status },
       )

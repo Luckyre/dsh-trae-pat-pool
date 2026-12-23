@@ -10,7 +10,7 @@ import tarfile
 
 # Review changes here independently of package.json's npm pack configuration.
 PACKAGE_FILES = frozenset('package/' + name for name in (
-    'lib/index.js', 'lib/client.js', 'package.json', 'cordis.patch.yml', 'icon.svg',
+    'lib/index.js', 'lib/client.js', 'lib/magpie.mjs', 'package.json', 'cordis.patch.yml', 'icon.svg',
     'README.md', 'CHANGELOG.md', 'LICENSE', 'docs/tool-image-observation-2026-11-27.md'))
 MAX_SIZE = 16 * 1024 * 1024  # Fail closed on unexpected large files.
 RULES = {

@@ -274,6 +274,8 @@ export interface QuotaOptions {
   seat?: (id: string) => Promise<QuotaSeat | undefined>
   /** Independent official member quota, keyed and cached by its own reader. */
   enterprise?: (seat: QuotaSeat, force: boolean) => Promise<EnterpriseQuota | undefined>
+  /** Injected transport for tests and account-scoped hosts. */
+  fetchImpl?: typeof fetch
 }
 
 /** One seat's material: the token the quota is asked with, and its console. */
@@ -513,7 +515,7 @@ export class TraeQuota {
   private async discoverPayHost(token: string): Promise<{ host?: string; answered: boolean }> {
     let res: Response
     try {
-      res = await fetch(`${this.opts.host}${CHECK_LOGIN_PATH}`, {
+      res = await (this.opts.fetchImpl ?? fetch)(`${this.opts.host}${CHECK_LOGIN_PATH}`, {
         method: 'POST',
         headers: { ...this.opts.headers(token), 'x-cloudide-token': token },
         body: JSON.stringify({ GetAIPayHost: true, ReqSource: 'IDE' }),
@@ -533,7 +535,7 @@ export class TraeQuota {
   private async post(host: string, path: string, token: string): Promise<unknown> {
     let res: Response
     try {
-      res = await fetch(`${host}${path}`, {
+      res = await (this.opts.fetchImpl ?? fetch)(`${host}${path}`, {
         method: 'POST',
         headers: {
           'content-type': 'application/json',

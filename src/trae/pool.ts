@@ -36,7 +36,7 @@ import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
-import { LlmError } from '@deepseek-ai/dsh-llm'
+import { TraeError } from './errors.ts'
 import { TraeAuth, type TraeSession } from './auth.ts'
 import type { QuotaSnapshot } from './quota.ts'
 
@@ -411,7 +411,7 @@ export class TraePatPool {
         await this.report(ref, outcomeOfExchangeError(codeOf(error)), messageOf(error), attempt)
       }
     }
-    throw firstError ?? new LlmError('Trae：号池里没有可用的 PAT。', 'MISSING_CREDENTIAL')
+    throw firstError ?? new TraeError('Trae：号池里没有可用的 PAT。', 'MISSING_CREDENTIAL')
   }
 
   /** The last session this pool handed out. */
@@ -481,7 +481,7 @@ export class TraePatPool {
     }
     const pick = await this.pick(tried)
     if (pick) return pick
-    throw new LlmError('Trae：号池里没有可用的 PAT。', 'MISSING_CREDENTIAL')
+    throw new TraeError('Trae：号池里没有可用的 PAT。', 'MISSING_CREDENTIAL')
   }
 
   /**
@@ -644,7 +644,7 @@ export class TraePatPool {
 
 /** The failure code an error carries, when it is one of ours. */
 function codeOf(error: unknown): string {
-  return error instanceof LlmError ? error.code : 'UNKNOWN'
+  return error instanceof TraeError ? error.code : 'UNKNOWN'
 }
 
 /** The message an error carries, for the measurement and the log. */
