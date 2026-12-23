@@ -7,7 +7,7 @@
 ```sh
 pnpm install
 pnpm typecheck
-pnpm run build      # 产出 lib/index.js + lib/client.js
+pnpm run build      # 产出 lib/index.js + lib/client.js + lib/magpie.mjs
 pnpm run build:test # 产出测试入口 lib/testing.mjs
 pnpm test           # 单测；无 python3 的环境中 ZIP 校验用例会跳过
 ```
@@ -22,7 +22,7 @@ pnpm test           # 单测；无 python3 的环境中 ZIP 校验用例会跳�
 python3 tools/release-audit.py --staged
 python3 tools/release-audit.py --history
 npm pack --ignore-scripts
-python3 tools/release-audit.py --tarball dsh-trae-pat-pool-0.16.3.tgz
+python3 tools/release-audit.py --tarball dsh-trae-pat-pool-0.17.0.tgz
 ```
 
 仓库截图发布前由维护者复核可见文字。真实账号测试使用本机 DSH 凭据库，测试用例使用虚构账号和离线响应。
@@ -37,7 +37,7 @@ npm run market:sync                 # 默认核验和预览，无远端写入
 npm run market:sync -- --apply      # 创建或复用收录更新 PR
 ```
 
-默认版本取本地 `package.json`；同步其他已发布稳定版可加 `--version 0.16.3`。命令校验目标 Release、标签清单和已上传的同名安装附件，只替换 `data/plugins/Luckyre__dsh-trae-pat-pool.yml` 的 `tarball`，保留描述和其他条目。每个版本使用固定 fork 分支；重复执行返回已有 PR，已收录时不再写入。缺少 fork 时会创建，GitHub 尚未准备好分支则报错，稍后重跑即可。
+默认版本取本地 `package.json`；同步其他已发布稳定版可加 `--version 0.17.0`。命令校验目标 Release、标签清单和已上传的同名安装附件，只替换 `data/plugins/Luckyre__dsh-trae-pat-pool.yml` 的 `tarball`，保留描述和其他条目。每个版本使用固定 fork 分支；重复执行返回已有 PR，已收录时不再写入。缺少 fork 时会创建，GitHub 尚未准备好分支则报错，稍后重跑即可。
 
 预发行、草稿、降级、版本不符、关闭的旧 PR、分支中有无关文件或条目被人工修改时会停止，不强推覆盖。GitHub API 失败返回非零退出码。成功提交 PR 不代表市场已刷新：还需收录仓库维护者合并，随后目录构建和镜像同步。
 
@@ -51,6 +51,8 @@ npm run market:sync -- --apply      # 创建或复用收录更新 PR
 - `src/trae/pool-view.ts`：只读状态投影、逐账号验证证据与安全身份。
 - `src/trae/request-usage.ts`：按会话与请求记录实际账号，处理并发与迟到完成。
 - `src/trae/quota.ts`：逐席位额度与按凭据版本隔离的缓存。
+- `src/trae/{auth,catalog,catalog-source,protocol,wire,schema,errors,events}.ts`：无宿主运行时依赖的共享认证、目录、协议与转换核心。
+- `src/magpie/`：Magpie 独立入口、每账号闭包、OpenAI 请求/流转换、模型目录与额度映射。
 - `client/client.js`：Trae 设置页、号池概览、账号卡片和对话栏徽标。
 
 ## 测试重点
